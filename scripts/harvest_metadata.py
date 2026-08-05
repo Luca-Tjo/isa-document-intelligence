@@ -277,20 +277,28 @@ def init_db(connection: sqlite3.Connection) -> None:
             PRIMARY KEY (post_id, taxonomy, term_id)
         );
 
+        -- NOTE: row_key is a synthetic primary key, NOT the CSV's id column.
+        --
+        -- 247 rows have a blank id. Using the CSV id as the primary key made
+        -- SQLite auto-assign values to those, which later collided with real
+        -- ids arriving further down the file — and INSERT OR REPLACE silently
+        -- overwrote 68 rows. The CSV's id is now just an ordinary column.
         CREATE TABLE IF NOT EXISTS csv_rows (
-            id             INTEGER PRIMARY KEY,
+            row_key        INTEGER PRIMARY KEY AUTOINCREMENT,
+            wp_id          INTEGER,          -- CSV id; blank for uploads_file rows
             source         TEXT,
             title          TEXT,
             status         TEXT,
             mime           TEXT,
             date           TEXT,
-            url            TEXT,
-            normalised_url TEXT,
+            url            TEXT NOT NULL UNIQUE,   -- raw URL is genuinely unique
+            normalised_url TEXT NOT NULL,
             ext            TEXT,
             bytes          INTEGER,
             file_exists    INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_csv_url ON csv_rows(normalised_url);
+        CREATE INDEX IF NOT EXISTS idx_csv_wpid ON csv_rows(wp_id);
 
         CREATE TABLE IF NOT EXISTS harvest_state (
             key   TEXT PRIMARY KEY,
@@ -319,8 +327,14 @@ def is_done(connection: sqlite3.Connection, key: str) -> bool:
 # --------------------------------------------------------------------------
 
 def load_csv(connection: sqlite3.Connection, csv_path: Path) -> int:
-    """Load the CSV inventory so the join can happen entirely in SQL."""
-    if is_done(connection, "csv_loaded"):
+    """
+    Load the CSV inventory so the join can happen entirely in SQL.
+
+    Verifies that the row count stored matches the row count parsed. An earlier
+    version lost 68 rows silently to primary-key collisions, so this now fails
+    loudly rather than quietly under-reporting the corpus.
+    """
+    if is_done(connection, "csv_loaded_v2"):
         count = connection.execute("SELECT COUNT(*) FROM csv_rows").fetchone()[0]
         print(f"  CSV already loaded ({count:,} rows) — skipping")
         return count
@@ -328,28 +342,41 @@ def load_csv(connection: sqlite3.Connection, csv_path: Path) -> int:
     if not csv_path.exists():
         sys.exit(f"CSV not found at: {csv_path}\nPass a path with --csv")
 
+    # Rebuild from scratch so a corrected schema always takes effect.
+    connection.execute("DROP TABLE IF EXISTS csv_rows")
+    connection.commit()
+    init_db(connection)
+
     rows = []
     with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
             rows.append((
-                int(row["id"]) if row["id"].isdigit() else None,
+                int(row["id"]) if (row.get("id") or "").isdigit() else None,
                 row["source"], row["title"], row["status"], row["mime"],
                 row["date"], row["url"], normalise_url(row["url"]),
                 row["ext"],
-                int(row["bytes"]) if row["bytes"].isdigit() else 0,
+                int(row["bytes"]) if (row.get("bytes") or "").isdigit() else 0,
                 1 if row["file_exists"] == "1" else 0,
             ))
 
     connection.executemany(
-        """INSERT OR REPLACE INTO csv_rows
-           (id, source, title, status, mime, date, url, normalised_url, ext, bytes, file_exists)
+        """INSERT INTO csv_rows
+           (wp_id, source, title, status, mime, date, url, normalised_url, ext, bytes, file_exists)
            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
         rows,
     )
     connection.commit()
-    mark_done(connection, "csv_loaded")
-    print(f"  Loaded {len(rows):,} CSV rows")
-    return len(rows)
+
+    stored = connection.execute("SELECT COUNT(*) FROM csv_rows").fetchone()[0]
+    if stored != len(rows):
+        sys.exit(
+            f"ROW LOSS DETECTED: parsed {len(rows):,} rows but stored {stored:,}. "
+            "Refusing to continue with an incomplete inventory."
+        )
+
+    mark_done(connection, "csv_loaded_v2")
+    print(f"  Loaded {stored:,} CSV rows (verified against {len(rows):,} parsed)")
+    return stored
 
 
 def harvest_post_list(connection: sqlite3.Connection, post_type: str) -> int:
@@ -497,8 +524,10 @@ def print_report(connection: sqlite3.Connection) -> None:
         return connection.execute(sql, params).fetchone()[0]
 
     live = scalar("SELECT COUNT(*) FROM csv_rows WHERE file_exists = 1")
+    # COUNT DISTINCT on row_key: 17 URLs collide once normalised (http/https and
+    # www variants of the same file), so a plain COUNT would inflate coverage.
     matched = scalar("""
-        SELECT COUNT(DISTINCT c.id) FROM csv_rows c
+        SELECT COUNT(DISTINCT c.row_key) FROM csv_rows c
         JOIN cms_files f ON f.normalised_url = c.normalised_url
         WHERE c.file_exists = 1
     """)
@@ -507,7 +536,7 @@ def print_report(connection: sqlite3.Connection) -> None:
         WHERE file_exists = 1 AND title GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]*'
     """)
     un_symbol_matched = scalar("""
-        SELECT COUNT(DISTINCT c.id) FROM csv_rows c
+        SELECT COUNT(DISTINCT c.row_key) FROM csv_rows c
         JOIN cms_files f ON f.normalised_url = c.normalised_url
         WHERE c.file_exists = 1 AND c.title GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]*'
     """)
