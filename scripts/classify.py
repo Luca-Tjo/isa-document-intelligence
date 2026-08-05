@@ -61,6 +61,65 @@ CONFIG = {
 
     # Filename families for documents with no ISBA code, in priority order.
     # First match wins, so put specific patterns before general ones.
+    # -----------------------------------------------------------------------
+    # FOLDER CONSOLIDATION
+    #
+    # Granular family folders are collapsed into a small top-level set. Detail
+    # is not lost — it moves into collections and metadata, which is where
+    # people actually search from. A deep folder tree makes browsing worse,
+    # not better.
+    # -----------------------------------------------------------------------
+    "consolidate": {
+        "Secretariat/SGB": "Secretariat",
+        "Secretariat/AI": "Secretariat",
+        "LTC/Working-Papers": "Working-Documents",
+        "LTC": "Working-Documents",
+        "Unsessioned-ISBA/Assembly": "Session-Documents-Undated",
+        "Unsessioned-ISBA/Council": "Session-Documents-Undated",
+        "Unsessioned-ISBA/LTC": "Session-Documents-Undated",
+        "Unsessioned-ISBA/Finance-Committee": "Session-Documents-Undated",
+        "Stakeholder-Submissions/NGOs": "Stakeholder-Submissions",
+        "Stakeholder-Submissions/Contractors": "Contractors",
+        "Contractors/Public-Information": "Contractors",
+        "Contractors/Annual-Reports": "Contractors",
+        "Session-Support/Side-Events": "Session-Support",
+        "Session-Support/Briefing-Notes": "Session-Support",
+        "Session-Support/Agendas": "Session-Support",
+        "Session-Support/Lists": "Session-Support",
+        "Session-Support/Indicative-Plans-of-Work": "Session-Support",
+        "Administration/Terms-of-Reference": "Administration",
+        "Administration/Orders": "Administration",
+        "Administration/Staff": "Administration",
+        "Working-Documents/Facilitator-Texts": "Working-Documents",
+        "Working-Documents/Templates": "Working-Documents",
+        "Working-Documents/Compilations": "Working-Documents",
+        "Working-Documents/Joint-Proposals": "Working-Documents",
+        "Publications/Technical-Studies": "Publications",
+        "Legacy-Series/SD": "Legacy-Series",
+        "Legacy-Series/SB": "Legacy-Series",
+        "Draft-Regulations/Submissions": "Draft-Regulations",
+        "Comments-and-Reviews": "Draft-Regulations",
+        "Environmental-Documents": "Environmental",
+        "REMPs": "Environmental",
+        "Annexes": "Working-Documents",
+        "Journals": "Session-Support",
+        "Notes-Verbales": "Correspondence",
+        "Nomination-Forms": "Administration",
+        "Calls-for-Proposals": "Administration",
+        "Rules-of-Procedure": "Governing-Texts",
+        "Mining-Code": "Governing-Texts",
+        "Capacity-Building": "Capacity-Building-and-Outreach",
+        "Outreach-and-Events": "Capacity-Building-and-Outreach",
+        "Information-Notes": "Session-Support",
+        "Intersessional-Work": "Working-Documents",
+        "Reports": "Reports",
+        "Statements-and-Interventions": "Statements-and-Interventions",
+        "Brochures": "Publications",
+        "Briefing-Papers": "Publications",
+        "Maps": "Maps",
+        "Stakeholder-Responses": "Stakeholder-Submissions",
+    },
+
     "families": [
         # --- LTC working papers: ltc-wp1rev1-en. These carry no session in the
         # filename, so they cannot route to Session-N/LTC and get their own home.
@@ -244,6 +303,16 @@ CODE_PATTERN = re.compile(
 
 REVISION_PATTERN = re.compile(r"(Rev|Add|Corr)[./\-_]?(\d+)", re.IGNORECASE)
 
+# Submissions on the draft exploitation regulations. The regulation number is
+# the SUBJECT, and everything commenting on it belongs together regardless of
+# who submitted it — 95 submissions on DR-2 from Germany, Nauru, Pew and others
+# are one conversation, not 95 unrelated files.
+DR_THREAD_PATTERN = re.compile(r"[-_ .]?DR[-_ .]?(\d+)\s*(bis|ter|alt)?", re.IGNORECASE)
+
+# Who submitted it — kept as metadata for filtering, not as folder structure.
+SUBMITTER_PATTERN = re.compile(
+    r"^(?P<name>[A-Za-z][A-Za-z\-_ ]{1,28}?)[-_ .]*DR[-_ .]?\d+", re.IGNORECASE)
+
 # Language is encoded at least six different ways across the corpus.
 LANGUAGE_PATTERNS = [
     # "ISBA_27_C_18-2204755S" — UN document number with trailing language letter
@@ -322,16 +391,89 @@ def format_code(parts: dict, revision: str = "") -> str:
 
 
 def folder_for(parts: dict) -> str:
-    """Session-first hierarchy: Session-27/Council/"""
+    """
+    Session-first hierarchy, nested under a single Sessions/ parent.
+
+    Without the parent, 31 Session-N folders sat at the top level and drowned
+    out everything else. Sessions/Session-27/Council/ keeps the hierarchy while
+    leaving the top level readable.
+    """
     body_folder = CONFIG["bodies"].get(parts["body"], parts["body"])
-    return f"Session-{parts['session']}/{body_folder}"
+    return f"Sessions/Session-{parts['session']}/{body_folder}"
 
 
 def match_family(title: str) -> str | None:
     for folder, pattern in CONFIG["families"]:
         if re.search(pattern, title, re.IGNORECASE):
-            return folder
+            return CONFIG["consolidate"].get(folder, folder)
     return None
+
+
+# Language markers, used to strip variants when grouping files into documents.
+_LANG_STRIP = [
+    r"[-_ ](en|fr|es|ru|ar|ch|zh)$",
+    r"\s*[-–]\s*(ar|ch|zh|en|fr|es|ru)$",
+    r"_[EFSRAC]$",
+    r"-[efsrac]$",
+    r"\d{6,7}[efsrac]$",
+]
+
+
+def document_group(title: str, code: str | None) -> str:
+    """
+    Collapse a file into the DOCUMENT it belongs to.
+
+    "Composition of the Council" exists as six language versions, several
+    WordPress re-uploads and sometimes a revision — 24,458 files reduce to
+    11,164 documents. The browser shows one entry per document with its
+    variants inside, rather than a dozen near-identical rows.
+
+    Where a canonical code exists it IS the identity: same code means same
+    document. Otherwise the filename is stripped of language markers only.
+
+    Trailing numbers are NOT stripped from bare names — PEW_1 and PEW_2 are
+    different Pew submissions, not two copies of one document.
+    """
+    if code:
+        return code
+
+    text = EXTENSION_SUFFIX.sub("", (title or "").lower())
+    for pattern in _LANG_STRIP:
+        stripped = re.sub(pattern, "", text, flags=re.IGNORECASE)
+        if stripped != text:
+            # A language marker was present, so any trailing _N after it is a
+            # WordPress re-upload of the same language version.
+            text = WP_DUPLICATE_SUFFIX.sub("", stripped)
+            break
+
+    return re.sub(r"[-_\s]+", "-", text).strip("-") or (title or "").lower()
+
+
+def match_dr_thread(title: str) -> tuple[str, str, str | None] | None:
+    """
+    Route a draft-regulation submission to its subject thread.
+
+    Returns (folder, thread, submitter). All comments on Draft Regulation 15
+    land in Draft-Regulations/DR-15/ whoever wrote them, so the discussion of
+    one regulation can be read in one place.
+    """
+    match = DR_THREAD_PATTERN.search(title)
+    if not match:
+        return None
+
+    thread = f"DR-{int(match.group(1))}"
+    if match.group(2):
+        thread += f"-{match.group(2).lower()}"
+
+    submitter = None
+    who = SUBMITTER_PATTERN.match(title)
+    if who:
+        candidate = who.group("name").strip(" -_.")
+        # Reject the bare "DR" prefix of files named like "DR 44_GER".
+        if candidate and candidate.lower() not in ("dr", "draft"):
+            submitter = candidate.replace("_", " ").replace("-", " ").strip().title()
+
+    return f"Draft-Regulations/{thread}", thread, submitter
 
 
 def match_session_series(title: str) -> tuple[str, str] | None:
@@ -339,7 +481,7 @@ def match_session_series(title: str) -> tuple[str, str] | None:
     for pattern, language in CONFIG["session_series"]:
         match = re.search(pattern, title, re.IGNORECASE)
         if match:
-            return f"Session-{int(match.group(1))}/General", language
+            return f"Sessions/Session-{int(match.group(1))}/General", language
     return None
 
 
@@ -381,8 +523,18 @@ def init_tables(connection: sqlite3.Connection) -> None:
             display_label   TEXT NOT NULL,
             human_title     TEXT,
             identity_source TEXT NOT NULL,
-            excluded_reason TEXT
+            excluded_reason TEXT,
+            -- Files sharing a document_group are variants of one document:
+            -- language versions, WordPress re-uploads, format alternatives.
+            document_group  TEXT,
+            -- The subject a document discusses (e.g. DR-15). Submissions from
+            -- every country and NGO on one regulation share a thread.
+            thread          TEXT,
+            -- Who submitted it. Metadata for filtering, not folder structure.
+            submitter       TEXT
         );
+        CREATE INDEX idx_cls_thread ON classified(thread);
+        CREATE INDEX idx_cls_group  ON classified(document_group);
         CREATE INDEX idx_cls_folder ON classified(folder);
         CREATE INDEX idx_cls_code   ON classified(canonical_code);
         CREATE INDEX idx_cls_lang   ON classified(language);
@@ -489,6 +641,7 @@ def classify_all(connection: sqlite3.Connection) -> list[dict]:
             "folder": "Other", "display_label": cleaned, "human_title": None,
             "identity_source": "unclassified", "excluded_reason": None,
             "extra_codes": [], "collections": {},
+            "thread": None, "submitter": None, "document_group": None,
         }
 
         excluded = is_excluded(wp_id, title)
@@ -530,7 +683,15 @@ def classify_all(connection: sqlite3.Connection) -> list[dict]:
                 identity_source="filename_code",
             )
 
-        # --- 3. Session-scoped series (sb-/fm-) -----------------------------
+        # --- 3. Draft-regulation threads ------------------------------------
+        # Checked before family rules so a Pew or Germany submission routes by
+        # the regulation it comments on, not by who sent it.
+        elif (thread_match := match_dr_thread(cleaned)):
+            folder, thread, submitter = thread_match
+            record.update(folder=folder, identity_source="dr_thread",
+                          thread=thread, submitter=submitter)
+
+        # --- 4. Session-scoped series (sb-/fm-) -----------------------------
         elif (series := match_session_series(cleaned)):
             folder, series_language = series
             record.update(folder=folder, identity_source="session_series")
@@ -558,6 +719,10 @@ def classify_all(connection: sqlite3.Connection) -> list[dict]:
         # --- 5. Filename family rules ---------------------------------------
         elif (family := match_family(cleaned)):
             record.update(folder=family, identity_source="family_rule")
+
+        # --- Consolidate the folder, then group variants into one document --
+        record["folder"] = CONFIG["consolidate"].get(record["folder"], record["folder"])
+        record["document_group"] = document_group(cleaned, record["canonical_code"])
 
         # --- Collections: every route by which this file can be found -------
         record["collections"] = {
@@ -589,11 +754,12 @@ def store(connection: sqlite3.Connection, records: list[dict]) -> None:
         INSERT INTO classified
         (row_key, title, url, ext, bytes, canonical_code, session, body, subtype,
          doc_number, revision, language, language_conf, language_method, folder,
-         display_label, human_title, identity_source, excluded_reason)
+         display_label, human_title, identity_source, excluded_reason,
+         document_group, thread, submitter)
         VALUES (:row_key,:title,:url,:ext,:bytes,:canonical_code,:session,:body,
                 :subtype,:doc_number,:revision,:language,:language_conf,
                 :language_method,:folder,:display_label,:human_title,
-                :identity_source,:excluded_reason)
+                :identity_source,:excluded_reason,:document_group,:thread,:submitter)
     """, [{k: v for k, v in r.items() if k not in ("extra_codes", "collections")}
           for r in records])
 
@@ -649,11 +815,18 @@ def report(connection: sqlite3.Connection) -> None:
     total_sessioned = sum(c for _, c in session_rows)
     print(f"  -> {total_sessioned:,} documents placed in the session hierarchy")
 
-    print("\nTop-level folders:")
-    for folder, count in rows("""SELECT folder, COUNT(*) FROM classified
-                                 WHERE session IS NULL GROUP BY folder
-                                 ORDER BY COUNT(*) DESC"""):
-        print(f"  {folder:<38} {count:>6,}")
+    docs = rows("SELECT COUNT(DISTINCT document_group) FROM classified")[0][0]
+    print(f"\nFiles: {total:,}  ->  Documents: {docs:,}  "
+          f"({total/max(docs,1):.1f} files per document)")
+    print("  Variants (languages, re-uploads, revisions) group under one entry.")
+
+    print("\nTop-level folders (files / documents):")
+    for folder, files, groups in rows("""
+            SELECT folder, COUNT(*), COUNT(DISTINCT document_group) FROM classified
+            WHERE session IS NULL GROUP BY folder ORDER BY COUNT(*) DESC"""):
+        print(f"  {folder:<34} {files:>6,} / {groups:>6,}")
+    folder_count = rows("SELECT COUNT(DISTINCT folder) FROM classified")[0][0]
+    print(f"  -> {folder_count} folders in total")
 
     print("\nCollections — how colleagues will actually browse:")
     for collection, count in rows("""SELECT collection, COUNT(*) FROM document_collections
