@@ -57,10 +57,31 @@ BODY_NAMES = {
 }
 
 
+# Sessionless codes: ISBA/C/4/Rev.1, ISBA/A/5, isba-a-6. These are real, and
+# in joint-document titles ISA frequently omits the session on the second code:
+#
+#   "ISBA/12/A/3- ISBA/C/4/Rev.1"   <- the second code means ISBA/12/C/4/Rev.1
+#
+# Without handling this, ISBA/12/C/4 looks like a missing document when it is
+# simply catalogued under an abbreviated joint title.
+SESSIONLESS_PATTERN = re.compile(
+    r"ISBA[/\-_](LTC|FC|A|C|F)[/\-_](?:(L|CRP|INF|WP)[./\-_]?)?(\d+)",
+    re.IGNORECASE,
+)
+
+
 def extract_codes(text: str) -> list[tuple[int, str, str, int]]:
-    """Pull every ISBA code out of a string. Joint documents yield several."""
+    """
+    Pull every ISBA code out of a string. Joint documents yield several.
+
+    A sessionless code inherits the session of the nearest full code earlier in
+    the same string, which is how ISA writes joint document titles.
+    """
+    text = text or ""
     found = []
-    for match in CODE_PATTERN.finditer(text or ""):
+    spans = []
+
+    for match in CODE_PATTERN.finditer(text):
         session = int(match.group(1))
         body = match.group(2).upper()
         subtype = (match.group(3) or "").upper()
@@ -68,7 +89,39 @@ def extract_codes(text: str) -> list[tuple[int, str, str, int]]:
         if body == "F":
             body = "FC"
         found.append((session, body, subtype, number))
+        spans.append((match.start(), match.end(), session))
+
+    for match in SESSIONLESS_PATTERN.finditer(text):
+        # Skip anything already consumed by the full-code pattern.
+        if any(start <= match.start() < end for start, end, _ in spans):
+            continue
+
+        inherited = None
+        for start, _end, session in spans:
+            if start < match.start():
+                inherited = session
+        if inherited is None:
+            continue        # genuinely sessionless — counted separately
+
+        body = match.group(1).upper()
+        if body == "F":
+            body = "FC"
+        found.append((inherited, body, (match.group(2) or "").upper(), int(match.group(3))))
+
     return found
+
+
+def count_sessionless(connection) -> int:
+    """Codes with no session at all, which no sequence check can place."""
+    total = 0
+    for table, column in (("cms_posts", "title"), ("csv_rows", "title")):
+        for (text,) in connection.execute(f"SELECT {column} FROM {table}"):
+            text = text or ""
+            if CODE_PATTERN.search(text):
+                continue
+            if SESSIONLESS_PATTERN.search(text):
+                total += 1
+    return total
 
 
 def collect_known_codes(connection: sqlite3.Connection) -> dict:
@@ -170,6 +223,11 @@ def main() -> None:
 
     print("=" * 72)
     print(f"{series_with_gaps} series with gaps, {total_gaps} missing document numbers total")
+
+    sessionless = count_sessionless(connection)
+    if sessionless:
+        print(f"\n{sessionless} codes carry no session number at all (ISBA/A/5, ISBA/C/11).")
+        print("These cannot be placed in any sequence and are excluded from the counts above.")
     print("=" * 72)
 
     connection.close()
