@@ -282,7 +282,36 @@ def get_text(url: str) -> str | None:
 # Database
 # --------------------------------------------------------------------------
 
+def migrate_legacy_schema(connection: sqlite3.Connection) -> None:
+    """
+    Drop csv_rows if it predates the synthetic-primary-key fix.
+
+    The original schema used the CSV's id column as the primary key, which
+    silently lost 68 rows to collisions. CREATE TABLE IF NOT EXISTS will not
+    replace it, so the stale table must go before the new schema is applied.
+    Only the inventory table is affected — harvested catalogue pages are kept.
+    """
+    exists = connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='csv_rows'"
+    ).fetchone()
+    if not exists:
+        return
+
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(csv_rows)")}
+    if "wp_id" not in columns:
+        print("  Migrating: dropping outdated csv_rows table (will be reloaded)")
+        connection.execute("DROP TABLE csv_rows")
+        connection.execute("DELETE FROM harvest_state WHERE key = 'csv_loaded'")
+        connection.commit()
+
+
 def init_db(connection: sqlite3.Connection) -> None:
+    # harvest_state must exist before the migration can clear its flags.
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS harvest_state (key TEXT PRIMARY KEY, value TEXT)"
+    )
+    migrate_legacy_schema(connection)
+
     connection.executescript("""
         CREATE TABLE IF NOT EXISTS cms_posts (
             post_type    TEXT NOT NULL,
@@ -562,7 +591,21 @@ def harvest_file_links(connection: sqlite3.Connection) -> None:
 # Reporting
 # --------------------------------------------------------------------------
 
+# A genuine UN document symbol filename is 6-7 digits plus an optional single
+# language letter, and nothing else: 2301057A, 2002441e, 2222614S.
+#
+# Matching merely "starts with six digits" wrongly sweeps in date-prefixed
+# working documents such as "20250710 - EFFECTIVE CONTROL PROVISIONS", which
+# badly understates how many real UN symbols the catalogue recovered.
+UN_SYMBOL_SQL = r"^\d{6,7}[A-Za-z]?(\.pdf)?$"
+
+
 def print_report(connection: sqlite3.Connection) -> None:
+    connection.create_function(
+        "REGEXP", 2,
+        lambda pattern, value: bool(re.match(pattern, value or "", re.IGNORECASE)),
+    )
+
     def scalar(sql: str, params=()) -> int:
         return connection.execute(sql, params).fetchone()[0]
 
@@ -574,15 +617,15 @@ def print_report(connection: sqlite3.Connection) -> None:
         JOIN cms_files f ON f.normalised_url = c.normalised_url
         WHERE c.file_exists = 1
     """)
-    un_symbol_total = scalar("""
-        SELECT COUNT(*) FROM csv_rows
-        WHERE file_exists = 1 AND title GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]*'
-    """)
+    un_symbol_total = scalar(
+        "SELECT COUNT(*) FROM csv_rows WHERE file_exists = 1 AND title REGEXP ?",
+        (UN_SYMBOL_SQL,),
+    )
     un_symbol_matched = scalar("""
         SELECT COUNT(DISTINCT c.row_key) FROM csv_rows c
         JOIN cms_files f ON f.normalised_url = c.normalised_url
-        WHERE c.file_exists = 1 AND c.title GLOB '[0-9][0-9][0-9][0-9][0-9][0-9]*'
-    """)
+        WHERE c.file_exists = 1 AND c.title REGEXP ?
+    """, (UN_SYMBOL_SQL,))
 
     print("\n" + "=" * 68)
     print("HARVEST REPORT")
@@ -607,6 +650,8 @@ def print_report(connection: sqlite3.Connection) -> None:
     print(f"  Total in CSV:             {un_symbol_total:>7,}")
     print(f"  Recovered via catalogue:  {un_symbol_matched:>7,}"
           f"  ({100 * un_symbol_matched / max(un_symbol_total, 1):.1f}%)")
+    print(f"  Still unidentified:       {un_symbol_total - un_symbol_matched:>7,}"
+          f"  → Step 5b reads page 1 to find the code printed inside")
 
     print("\nTaxonomy facets available for filtering:")
     for taxonomy, count in connection.execute("""
