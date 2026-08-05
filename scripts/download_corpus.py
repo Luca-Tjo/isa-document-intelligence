@@ -151,8 +151,36 @@ def blob_path(digest: str, ext: str) -> Path:
     return STORE / digest[:2] / f"{digest}.{(ext or 'bin').lower()}"
 
 
+# Transient network faults worth retrying. These are almost always local —
+# DNS lookups failing under rapid connection churn, or a connection dropped
+# mid-transfer — rather than anything wrong at the ISA end.
+TRANSIENT_ERRORS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.Timeout,
+)
+NETWORK_RETRIES = 3
+
+
 def download_one(url: str, ext: str) -> tuple[str, int, Path]:
-    """Stream a file to disk, hashing as it goes. Returns (sha256, size, path)."""
+    """
+    Stream a file to disk, hashing as it goes. Returns (sha256, size, path).
+
+    Retries transient network faults with a short backoff before giving up, so
+    a momentary DNS failure does not discard an otherwise fine download.
+    """
+    last_error: Exception | None = None
+    for attempt in range(NETWORK_RETRIES):
+        try:
+            return _fetch(url, ext)
+        except TRANSIENT_ERRORS as error:
+            last_error = error
+            if attempt < NETWORK_RETRIES - 1:
+                time.sleep(2 ** attempt)     # 1s, 2s
+    raise last_error if last_error else RuntimeError("download failed")
+
+
+def _fetch(url: str, ext: str) -> tuple[str, int, Path]:
     started = time.monotonic()
     response = session.get(url, timeout=TIMEOUT, stream=True)
 
