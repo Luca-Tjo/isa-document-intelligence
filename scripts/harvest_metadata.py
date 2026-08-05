@@ -246,10 +246,21 @@ def _request(url: str, params: dict | None = None):
             throttle.record_success(elapsed)
             return response
 
-        # Explicit backpressure: rate limited, or the server is failing.
-        if response.status_code == 429 or response.status_code >= 500:
+        # Explicit backpressure: rate limited, or the server is overloaded.
+        if response.status_code == 429 or response.status_code == 503:
             throttle.record_error(_retry_after_seconds(response))
             continue
+
+        # A 500 with a substantial body is a BROKEN PAGE, not a struggling
+        # server — several ISA publication pages render their content and then
+        # hit a PHP error. The markup before the crash still holds the file
+        # links, so the body is returned for parsing rather than discarded.
+        #
+        # This matters: Technical Study 17's PDF is only discoverable this way,
+        # since its filename (berlinrep-web.pdf) bears no relation to its title.
+        if response.status_code >= 500:
+            throttle.record_success(elapsed)
+            return response if len(response.text) > 1000 else None
 
         if response.status_code >= 400:
             throttle.record_success(elapsed)
@@ -272,8 +283,16 @@ def get_json(url: str, params: dict | None = None):
 
 
 def get_text(url: str) -> str | None:
+    """
+    Fetch page markup.
+
+    Returns the body for 5xx responses too — see _request. Broken ISA pages
+    still contain their file links in the markup rendered before the crash.
+    """
     response = _request(url)
-    if response is None or response.status_code >= 400:
+    if response is None:
+        return None
+    if 400 <= response.status_code < 500:
         return None
     return response.text
 
@@ -460,10 +479,36 @@ def harvest_post_list(connection: sqlite3.Connection, post_type: str) -> int:
         print(f"  {post_type:<22} already listed ({count:,}) — skipping")
         return count
 
+    # Ask the API how much there is, so "finished" can be verified rather than
+    # inferred. Without this, a failed request mid-pagination is indistinguishable
+    # from reaching the end — and the post type would be marked complete with
+    # missing entries that are never retried.
+    first, headers = get_json(f"{BASE}/{post_type}", {"per_page": 1})
+    if headers is None:
+        print(f"  {post_type:<22} could not reach API — leaving for a later run")
+        return 0
+
+    expected = int(headers.get("X-WP-Total", 0) or 0)
+    expected_pages = int(headers.get("X-WP-TotalPages", 0) or 0)
+
+    if expected == 0:
+        mark_done(connection, f"list:{post_type}")
+        print(f"  {post_type:<22} 0 entries")
+        return 0
+
     total_stored = 0
+    failed_pages = []
     page = 1
     while True:
         data, headers = get_json(f"{BASE}/{post_type}", {"per_page": 100, "page": page})
+        if data is None:
+            # Distinguish a genuine end-of-results from a failed request.
+            if expected_pages and page <= ((expected + 99) // 100):
+                failed_pages.append(page)
+                page += 1
+                throttle.wait()
+                continue
+            break
         if not data:
             break
 
@@ -514,9 +559,20 @@ def harvest_post_list(connection: sqlite3.Connection, post_type: str) -> int:
         page += 1
         throttle.wait()
 
-    mark_done(connection, f"list:{post_type}")
-    print(f"  {post_type:<22} {total_stored:,} entries")
-    return total_stored
+    stored = connection.execute(
+        "SELECT COUNT(*) FROM cms_posts WHERE post_type = ?", (post_type,)
+    ).fetchone()[0]
+
+    # Only record completion when everything the API advertised is actually
+    # stored. Otherwise leave it unmarked so the next run retries.
+    if stored >= expected and not failed_pages:
+        mark_done(connection, f"list:{post_type}")
+        print(f"  {post_type:<22} {stored:,} entries (API reported {expected:,})")
+    else:
+        print(f"  {post_type:<22} INCOMPLETE — stored {stored:,} of {expected:,}"
+              f"{f', {len(failed_pages)} page(s) failed' if failed_pages else ''}"
+              f" — will retry on next run")
+    return stored
 
 
 def harvest_taxonomies(connection: sqlite3.Connection) -> None:
@@ -524,20 +580,40 @@ def harvest_taxonomies(connection: sqlite3.Connection) -> None:
         print("  Taxonomies already harvested — skipping")
         return
 
+    failed = []
     for taxonomy in TAXONOMIES:
-        data, _ = get_json(f"{BASE}/{taxonomy}", {"per_page": 100})
-        if not data:
+        data, headers = get_json(f"{BASE}/{taxonomy}", {"per_page": 100})
+
+        # A failed request must not be mistaken for an empty taxonomy — that
+        # would silently drop a whole set of browser filter facets.
+        if data is None:
+            failed.append(taxonomy)
+            throttle.wait()
             continue
-        connection.executemany(
-            "INSERT OR REPLACE INTO cms_terms (taxonomy, term_id, name, slug) VALUES (?,?,?,?)",
-            [(taxonomy, t["id"], t.get("name", ""), t.get("slug", "")) for t in data],
-        )
-        connection.commit()
+
+        if data:
+            connection.executemany(
+                "INSERT OR REPLACE INTO cms_terms (taxonomy, term_id, name, slug) VALUES (?,?,?,?)",
+                [(taxonomy, t["id"], t.get("name", ""), t.get("slug", "")) for t in data],
+            )
+            connection.commit()
+
+            # Taxonomies with more than 100 terms would need paging; none
+            # currently do, but say so loudly rather than truncating quietly.
+            reported = int((headers or {}).get("X-WP-Total", 0) or 0)
+            if reported > len(data):
+                print(f"  WARNING: {taxonomy} has {reported} terms but only "
+                      f"{len(data)} fetched — paging needed")
         throttle.wait()
 
     total = connection.execute("SELECT COUNT(*) FROM cms_terms").fetchone()[0]
-    mark_done(connection, "taxonomies")
-    print(f"  {total:,} taxonomy terms harvested")
+    if failed:
+        print(f"  {total:,} terms harvested — {len(failed)} taxonomies failed "
+              f"({', '.join(failed)}) — will retry on next run")
+    else:
+        mark_done(connection, "taxonomies")
+        print(f"  {total:,} taxonomy terms harvested across "
+              f"{len(TAXONOMIES)} taxonomies")
 
 
 def harvest_file_links(connection: sqlite3.Connection) -> None:
@@ -658,6 +734,36 @@ def print_report(connection: sqlite3.Connection) -> None:
         SELECT taxonomy, COUNT(*) FROM cms_terms GROUP BY taxonomy ORDER BY COUNT(*) DESC
     """):
         print(f"  {taxonomy:<26} {count:>4} terms")
+
+    # ----------------------------------------------------------------------
+    # Completeness — surface gaps rather than letting them pass silently.
+    # ----------------------------------------------------------------------
+    print("\nCompleteness check:")
+    problems = []
+
+    unlisted = [pt for pt in POST_TYPES if not is_done(connection, f"list:{pt}")]
+    if unlisted:
+        problems.append(f"post types not fully listed: {', '.join(unlisted)}")
+
+    if not is_done(connection, "taxonomies"):
+        problems.append("taxonomy harvest incomplete")
+
+    unfetched = connection.execute(
+        "SELECT post_type, COUNT(*) FROM cms_posts WHERE page_fetched = 0 AND link != '' GROUP BY post_type"
+    ).fetchall()
+    for post_type, count in unfetched:
+        problems.append(f"{count} unfetched page(s) in {post_type}")
+
+    orphans = scalar("SELECT COUNT(*) FROM cms_posts WHERE link = ''")
+    if orphans:
+        problems.append(f"{orphans} catalogue entries have no page link")
+
+    if problems:
+        for problem in problems:
+            print(f"  ! {problem}")
+        print("  Re-run the script to retry — completed work is skipped.")
+    else:
+        print("  All catalogue entries listed and all pages fetched.")
 
     print("\nSample of recovered identities:")
     for code, title, csv_title in connection.execute("""
