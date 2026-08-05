@@ -97,7 +97,9 @@ TAXONOMIES = [
 BASE_DELAY = 1.0            # seconds between requests (~1 req/sec)
 MAX_DELAY = 8.0             # ceiling when backing off
 SLOW_RESPONSE = 2.5         # seconds — above this we ease off
-CONSECUTIVE_ERROR_LIMIT = 5 # abort rather than keep hammering a struggling server
+CONSECUTIVE_ERROR_LIMIT = 5 # trigger a recovery pause, not an immediate abort
+RECOVERY_PAUSE = 60         # seconds to stand down before checking again
+MAX_RECOVERIES = 3          # give up only if the server is genuinely unwell
 
 TIMEOUT = 30
 MAX_RETRIES = 3
@@ -145,6 +147,16 @@ class Throttle:
         self.delay = BASE_DELAY
         self.consecutive_errors = 0
         self.backoff_events = 0
+        self.recoveries = 0
+
+    def _health_check(self) -> bool:
+        """Is the server genuinely unwell, or was that a transient blip?"""
+        try:
+            started = time.monotonic()
+            response = session.get(f"{BASE}/documents", params={"per_page": 1}, timeout=TIMEOUT)
+            return response.status_code == 200 and (time.monotonic() - started) < 10
+        except Exception:
+            return False
 
     def wait(self) -> None:
         time.sleep(self.delay)
@@ -162,15 +174,46 @@ class Throttle:
     def record_error(self, retry_after: float | None = None) -> None:
         self.consecutive_errors += 1
         self.backoff_events += 1
+
         if self.consecutive_errors >= CONSECUTIVE_ERROR_LIMIT:
-            raise ServerDistress(
-                f"Aborting: {self.consecutive_errors} consecutive failures. "
-                "The ISA server may be struggling — stopping rather than retrying. "
-                "Progress is saved; re-run later to resume."
-            )
+            self._recover()
+            return
+
         if retry_after is not None:
             time.sleep(min(retry_after, 120))
         self.delay = min(self.delay * 2, MAX_DELAY)
+
+    def _recover(self) -> None:
+        """
+        Stand down, then establish whether the server is genuinely unwell.
+
+        A run of failures is usually a transient network blip rather than a
+        struggling server. Aborting an 80%-complete harvest over a momentary
+        drop wastes an hour of polite crawling — but continuing to hammer a
+        site that really is in trouble is worse. So we pause, then ask.
+        """
+        self.recoveries += 1
+        if self.recoveries > MAX_RECOVERIES:
+            raise ServerDistress(
+                f"Aborting after {MAX_RECOVERIES} recovery attempts. The ISA server "
+                "is not responding healthily. Progress is saved; re-run later to resume."
+            )
+
+        print(f"\n  {self.consecutive_errors} consecutive failures — pausing "
+              f"{RECOVERY_PAUSE}s before checking whether the server is healthy "
+              f"(recovery {self.recoveries}/{MAX_RECOVERIES})...")
+        time.sleep(RECOVERY_PAUSE)
+
+        if not self._health_check():
+            raise ServerDistress(
+                "Server did not respond healthily after standing down. Stopping "
+                "rather than adding load. Progress is saved; re-run later to resume."
+            )
+
+        # Healthy again — resume, but more slowly than before.
+        self.consecutive_errors = 0
+        self.delay = min(max(self.delay * 2, BASE_DELAY * 2), MAX_DELAY)
+        print(f"  Server responding normally. Resuming at {self.delay:.1f}s between requests.")
 
 
 throttle = Throttle()
