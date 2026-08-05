@@ -1,0 +1,34 @@
+# Secrets — never commit these
+.dev.vars
+.env
+*.key
+*.pem
+wrangler.toml.local
+
+# Dependencies (re-installable, huge)
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+
+# Downloaded corpus and working data (10.85 GB — belongs in R2, not Git)
+data/downloads/
+data/converted/
+data/extracted/
+*.sqlite
+*.sqlite-journal
+*.db
+
+# Logs and reports
+logs/
+*.log
+
+# Cloudflare / build artefacts
+.wrangler/
+dist/
+.mf/
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store

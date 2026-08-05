@@ -1,0 +1,54 @@
+# ISA Document Intelligence Platform — Cloudflare configuration
+#
+# This file tells Cloudflare which services this project uses and what to call
+# them in code. "Bindings" are the names our code uses to reach each service —
+# think of them as labels on the drawers of a filing cabinet.
+
+name = "isa-documents"
+main = "src/index.js"
+compatibility_date = "2026-08-05"
+
+account_id = "d1b286247e1aab2ef2317504e0b4fbb2"
+
+# ---------------------------------------------------------------------------
+# R2 — object storage. Holds the actual document files (PDFs and originals).
+# ---------------------------------------------------------------------------
+[[r2_buckets]]
+binding = "DOCUMENTS"
+bucket_name = "isa-documents"
+
+# ---------------------------------------------------------------------------
+# D1 — SQL database. The catalogue: document registry, chunk text, FTS5 search
+# index, and the document_codes join table used for joint documents.
+# ---------------------------------------------------------------------------
+[[d1_databases]]
+binding = "DB"
+database_name = "isa-documents"
+database_id = "17d79331-c153-42e5-8cc1-acd86887c34d"
+
+# ---------------------------------------------------------------------------
+# Vectorize — vector database. Stores embeddings so the chatbot can find
+# passages by meaning rather than exact wording.
+#
+# NOTE: 1024 dimensions was MEASURED from @cf/baai/bge-m3, not assumed.
+# This value is permanent for the index — changing it requires a rebuild.
+# ---------------------------------------------------------------------------
+[[vectorize]]
+binding = "VECTORIZE"
+index_name = "isa-documents"
+
+# ---------------------------------------------------------------------------
+# Workers AI — generates embeddings and (optionally) answers queries.
+# ---------------------------------------------------------------------------
+[ai]
+binding = "AI"
+
+# ---------------------------------------------------------------------------
+# Configuration values. Changing EMBEDDING_MODEL means re-embedding the whole
+# corpus, so it is deliberately explicit here rather than buried in code.
+# ---------------------------------------------------------------------------
+[vars]
+EMBEDDING_MODEL = "@cf/baai/bge-m3"
+EMBEDDING_DIMENSIONS = "1024"
+LLM_PROVIDER = "workers-ai"
+LABEL_SEPARATOR = "–"          # U+2013 EN DASH — not a hyphen, not an em dash
