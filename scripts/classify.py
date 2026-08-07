@@ -310,8 +310,41 @@ REVISION_PATTERN = re.compile(r"(Rev|Add|Corr)[./\-_]?(\d+)", re.IGNORECASE)
 DR_THREAD_PATTERN = re.compile(r"[-_ .]?DR[-_ .]?(\d+)\s*(bis|ter|alt)?", re.IGNORECASE)
 
 # Who submitted it — kept as metadata for filtering, not as folder structure.
-SUBMITTER_PATTERN = re.compile(
-    r"^(?P<name>[A-Za-z][A-Za-z\-_ ]{1,28}?)[-_ .]*DR[-_ .]?\d+", re.IGNORECASE)
+#
+# The name sits on either side of the DR marker depending on how the file was
+# named: "Japan_DR47" but also "ME_DR48bis_Pew Charitable Trusts", where the
+# leading token is meaningless and the real submitter follows.
+SUBMITTER_BEFORE = re.compile(
+    r"^(?P<name>[A-Za-z][A-Za-z\-_ ]{2,28}?)[-_ .]*DR[-_ .]?\d+", re.IGNORECASE)
+SUBMITTER_AFTER = re.compile(
+    r"DR[-_ .]?\d+\s*(?:bis|ter|alt)?[-_ .]+(?P<name>[A-Za-z][A-Za-z\-_ ]{2,40})",
+    re.IGNORECASE)
+
+# Tokens that appear beside a DR number but name no one.
+NOT_A_SUBMITTER = {
+    "dr", "draft", "me", "rev", "final", "clean", "text", "prez", "pres",
+    "prestext", "prez text", "pres text", "presentation", "tracked", "updated",
+    "comments", "comment", "proposal", "textual", "instit", "env", "ice",
+    "iwg", "oewg", "wg", "annex", "add", "part", "item", "session", "new",
+    "alt", "bis", "ter", "v1", "v2", "docx", "pdf",
+}
+
+
+def clean_submitter(candidate: str | None) -> str | None:
+    """Reject fragments that are format markers rather than names."""
+    if not candidate:
+        return None
+    name = candidate.replace("_", " ").replace("-", " ").strip()
+    name = re.sub(r"\s+", " ", name)
+    if not name or name.lower() in NOT_A_SUBMITTER:
+        return None
+    # A name made entirely of noise words is not a name.
+    words = [w for w in name.lower().split() if w not in NOT_A_SUBMITTER]
+    if not words:
+        return None
+    if len(name) < 3:
+        return None
+    return name.title()
 
 # Language is encoded at least six different ways across the corpus.
 LANGUAGE_PATTERNS = [
@@ -465,13 +498,13 @@ def match_dr_thread(title: str) -> tuple[str, str, str | None] | None:
     if match.group(2):
         thread += f"-{match.group(2).lower()}"
 
-    submitter = None
-    who = SUBMITTER_PATTERN.match(title)
-    if who:
-        candidate = who.group("name").strip(" -_.")
-        # Reject the bare "DR" prefix of files named like "DR 44_GER".
-        if candidate and candidate.lower() not in ("dr", "draft"):
-            submitter = candidate.replace("_", " ").replace("-", " ").strip().title()
+    # Try both sides of the DR marker and keep whichever yields a real name.
+    before = SUBMITTER_BEFORE.match(title)
+    after = SUBMITTER_AFTER.search(title)
+    candidates = [clean_submitter(m.group("name")) for m in (before, after) if m]
+    candidates = [c for c in candidates if c]
+    # Prefer the longer candidate: "Pew Charitable Trusts" over a stray prefix.
+    submitter = max(candidates, key=len) if candidates else None
 
     return f"Draft-Regulations/{thread}", thread, submitter
 
