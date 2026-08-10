@@ -158,8 +158,37 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
    appeared to have no English documents at all. Luca spotted this by checking the
    ISA website directly.
 
-   **Everything derived from text fails silently for these documents.** Estimated
-   cost via Gemini Flash is roughly £0.70 for the whole corpus.
+   **Everything derived from text fails silently for these documents.**
+
+   **Attempted 2026-08-07, not solved.** `scripts/ocr_scanned.py` renders pages
+   with pypdfium2 and sends them to a vision model. The plumbing works — render,
+   authenticate, call, store — but no suitable model is available yet:
+
+   | Model | Outcome |
+   |---|---|
+   | `@cf/meta/llama-3.2-11b-vision-instruct` | HTTP 403 — requires accepting a model licence, which is the account owner's decision |
+   | `@cf/moondream/moondream3.1-9B-A2B` | HTTP 400 — rejects the image payload format |
+   | `@cf/llava-hf/llava-1.5-7b-hf` | Runs, but **describes** images rather than transcribing them |
+
+   The llava result is the trap: it returns fluent prose such as *"The
+   International Seabed Authority is an organization that regulates… The document
+   is written in English and is addressed to…"*. That is a caption, not the page
+   text. Storing it would fill the search index with plausible-sounding content
+   that is not in the documents. Three test pages were written and reverted.
+
+   The response field name `description` rather than `response` is the tell that
+   a model is captioning rather than transcribing.
+
+   **Options, in order of preference:**
+   1. **Tesseract** — free, local, purpose-built for OCR, no licence and no API.
+      Needs installing but avoids every problem above.
+   2. **Accept the Llama Vision licence** in the Cloudflare dashboard, then set
+      `MODEL` back in `ocr_scanned.py`. One click, already-paid account.
+   3. **Gemini Flash Vision** — needs a Google API key; roughly £0.70 for the
+      corpus.
+
+   Whichever is chosen, **verify the output is a transcription, not a summary**,
+   before running it across 4,770 pages.
 
 1. **`Other/` holds 2,801 files (11.5%).** Needs more family rules, or content-based
    classification of the residue.
