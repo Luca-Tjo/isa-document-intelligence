@@ -204,8 +204,21 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
    Whichever is chosen, **verify the output is a transcription, not a summary**,
    before running it across 4,770 pages.
 
-1. **`Other/` holds 2,801 files (11.5%).** Needs more family rules, or content-based
-   classification of the residue.
+1. ~~`Other/` holds 2,801 files (11.5%).~~ **Reduced to 1,538 (6.3%) on
+   2026-08-07.** Once documents had AI-recovered titles, they could be
+   classified by what they *are* rather than by filename — `PEW_1` sorted by
+   "Application for textual proposal to amend Regulation 97" rather than by four
+   meaningless letters. See `scripts/reclassify_other.py`.
+
+   Rule ordering matters: what a document IS beats what it is ABOUT. "Statement
+   by the Secretary-General on Environmental Management" belongs in Statements,
+   not Environmental — the subject remains findable through collections.
+
+   The 1,538 remaining are genuinely miscellaneous — "Definitions of Key Terms",
+   "CenSeam Project: Assessing Biodiversity Patterns on Seamounts", "Status of
+   the Endowment Fund". Forcing them into invented categories would be worse
+   than leaving them; all have real titles and are findable by search. 127 have
+   no title at all and are the only ones worth revisiting.
 2. ~~4,932 files have no detected language.~~ **Fixed 2026-08-07** — detected from
    document text rather than filenames. Script identifies Russian, Arabic and
    Chinese outright; function-word frequency separates English, French and
