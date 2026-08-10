@@ -48,6 +48,15 @@ CODE_IN_TEXT = re.compile(
     re.IGNORECASE,
 )
 
+# A UN document prints its OWN symbol in the top-right of page 1, which lands in
+# the first line or two of extracted text. Codes appearing later are almost
+# always citations of other documents ("submitted pursuant to ISBA/25/A/16").
+#
+# Searching the whole page conflated the two: checked against filenames, 39.4%
+# of extracted codes disagreed, and the filename was right nearly every time.
+# Only the header is trusted now.
+HEADER_CHARS = 400
+
 # Dates as they appear on UN document covers.
 DATE_PATTERNS = [
     re.compile(r"\b(\d{1,2})\s+(January|February|March|April|May|June|July|August|"
@@ -247,7 +256,9 @@ def extract_one(job: tuple[str, str, str]) -> dict:
         opening = [text for _, text, _, _ in result["pages"][:3]]
         joined = "\n".join(opening)
 
-        code_match = CODE_IN_TEXT.search(joined)
+        # Only the header of page 1 — see HEADER_CHARS.
+        header = (result["pages"][0][1] or "")[:HEADER_CHARS] if result["pages"] else ""
+        code_match = CODE_IN_TEXT.search(header)
         if code_match:
             session, body, subtype, number = code_match.group(1, 2, 3, 4)
             code = f"ISBA/{int(session)}/{body.upper()}"

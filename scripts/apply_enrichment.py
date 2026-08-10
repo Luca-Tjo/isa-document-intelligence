@@ -129,7 +129,16 @@ def main() -> None:
         new_language = language
         new_date = None
 
-        # --- code: prefer what the document says about itself ---------------
+        # --- code: filename first, document header only as a fallback -------
+        #
+        # An earlier version preferred the code read from the document, on the
+        # reasoning that a document stating its own symbol beats a filename.
+        # Checked against filenames, 37.3% of those codes disagreed — because
+        # UN documents cite other documents on page 1 and the first match was
+        # often a citation. Restricting extraction to the header cut that to
+        # 17.7%, but ISA's own filename was right in every case inspected.
+        #
+        # So the filename wins where it exists; the header fills genuine gaps.
         if not new_code and text_code:
             new_code = text_code
             stats["code_from_text"] += 1
