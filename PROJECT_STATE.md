@@ -147,6 +147,20 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
 
 ## Known problems, unresolved
 
+0. **OCR IS NEEDED — this is now the highest priority.** 4,770 scanned pages
+   (2.78%) were dismissed as negligible. They are not: they cluster in the OLDEST
+   documents, and because they yield no text they get no language, no document
+   code, and land in the wrong folder.
+
+   Worked example — `ISBA_A_L1_REV1.pdf` is the English version of a Session 1
+   document. It is in the corpus, 6 pages, all scanned, 0 words extracted. It was
+   therefore filed under `Publications` with no code and no language, and Session 1
+   appeared to have no English documents at all. Luca spotted this by checking the
+   ISA website directly.
+
+   **Everything derived from text fails silently for these documents.** Estimated
+   cost via Gemini Flash is roughly £0.70 for the whole corpus.
+
 1. **`Other/` holds 2,801 files (11.5%).** Needs more family rules, or content-based
    classification of the residue.
 2. ~~4,932 files have no detected language.~~ **Fixed 2026-08-07** — detected from
@@ -167,6 +181,28 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
    `isba` with no distinguishing code.
 7. **D1 has no data in it yet.** Chunk text lives only in the local SQLite. Step 6
    needs it uploaded, with FTS5 enabled.
+8. **Duplicate rows in the browser.** Two causes, both visible on `ISBA/31/A/L.1`:
+   the same content appears under several CSV rows so one file shows three times;
+   and the same document appears as two entries because one row grouped by
+   canonical code and another by filename. Fix: group by canonical code where one
+   exists, and collapse files sharing a SHA-256. Note `2606740E` and `2607488E`
+   are genuinely different issues of the same document — do not merge those.
+9. **Completeness has not been verified against isa.org.jm.** Nothing yet confirms
+   the corpus holds everything ISA publishes. Absent metadata usually means our
+   pipeline could not read a document, not that ISA lacks it — the scanned-English
+   case proves the point. A completeness audit against the website is required.
+
+---
+
+## Standing instruction from Luca
+
+**Do not treat any subset of documents as negligible.** Small percentages have
+twice turned out to be significant: 2.78% scanned pages hid the English versions
+of the Authority's founding documents, and a "handful" of code disagreements was
+really a systematic parsing failure affecting 37% of the corpus.
+
+Where documents appear to be missing, **cross-check against isa.org.jm** rather
+than concluding from our own data. Ask Luca to spot-check when unsure.
 
 ---
 

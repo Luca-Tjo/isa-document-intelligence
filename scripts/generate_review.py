@@ -50,6 +50,7 @@ for row in rows:
         "folder": row["folder"],
         "code": row["canonical_code"],
         "label": row["display_label"],
+        "label_lang": row["language"],
         "date": row["publication_date"],
         "source": row["identity_source"],
         "files": [],
@@ -58,6 +59,11 @@ for row in rows:
     if row["canonical_code"] and not entry["code"]:
         entry["code"] = row["canonical_code"]
         entry["label"] = row["display_label"]
+        entry["label_lang"] = row["language"]
+    # An English title reads best as the heading for the whole group.
+    if row["language"] == "en" and entry["label_lang"] != "en" and row["display_label"]:
+        entry["label"] = row["display_label"]
+        entry["label_lang"] = "en"
     if row["publication_date"] and not entry["date"]:
         entry["date"] = row["publication_date"]
 
@@ -74,6 +80,12 @@ for row in rows:
 # --- shape for the browser --------------------------------------------------
 documents = []
 folder_counts: dict[str, int] = defaultdict(int)
+
+# AI titles carry a language suffix ("… Agenda of the Assembly_es") so a person
+# scanning a list can tell versions apart. That belongs on the FILE, not on the
+# heading for a group that contains several languages — the pills already show
+# which is which. Strip it from group headings.
+LANG_SUFFIX = re.compile(r"_(en|fr|es|ru|ar|ch)\s*$", re.IGNORECASE)
 
 for (folder, _), entry in groups.items():
     files = entry["files"]
