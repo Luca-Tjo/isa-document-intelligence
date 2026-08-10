@@ -295,9 +295,29 @@ python scripts/embed_chunks.py         # bge-m3 -> Vectorize
 python scripts/generate_review.py      # rebuild the review browser
 ```
 
-Note `classify.py` runs before codes are extracted, so `apply_enrichment.py`
-re-routes documents into the session hierarchy afterwards. That ordering is
-deliberate but easy to trip over.
+**Order matters, and it has already caused a silent loss once.**
+
+`classify.py` DROPS and rebuilds the `classified` table. Anything written
+directly to that table by an earlier step is destroyed. `detect_language.py`
+writes there, so running it before `classify.py` silently discards its work —
+language coverage fell from 98.5% back to a handful of rows before this was
+spotted.
+
+Correct order:
+
+```
+recheck_codes.py --apply     # -> extracted
+ai_enrich.py                 # -> ai_enrichment
+classify.py                  # REBUILDS classified from scratch
+apply_enrichment.py          # -> classified, from extracted + ai_enrichment
+detect_language.py --apply   # -> classified  (MUST be after classify)
+build_chunks.py
+embed_chunks.py
+generate_review.py
+```
+
+`apply_enrichment.py` also re-routes documents into the session hierarchy, since
+that is the first point at which their code is known.
 
 **Cloudflare resources** (account `d1b286247e1aab2ef2317504e0b4fbb2`):
 R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
