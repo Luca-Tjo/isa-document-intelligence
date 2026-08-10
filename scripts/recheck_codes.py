@@ -23,8 +23,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "metadata.sqlite"
 
+# ISA covers print the symbol split around the organisation's name, and text
+# extraction reads it in visual order:
+#
+#   "ISBA 国际海底管理局 /19/LTC/10 法律和技术委员会"
+#   "ISBA International Seabed Authority /25/FC/2 Finance Committee"
+#
+# Requiring "ISBA" to sit immediately before "/19/" therefore missed the real
+# symbol and matched a citation further down the page instead. Anything that is
+# not a slash or digit is allowed between the two halves.
 CODE_IN_TEXT = re.compile(
-    r"\bISBA\s*/\s*(\d{1,2})\s*/\s*(A|C|LTC|FC)\s*/\s*(?:(L|CRP|INF|WP)\s*\.?\s*)?(\d+)"
+    r"\bISBA\b[^/\d]{0,60}/\s*(\d{1,2})\s*/\s*(A|C|LTC|FC)\s*/\s*"
+    r"(?:(L|CRP|INF|WP)\s*\.?\s*)?(\d+)"
     r"(?:\s*/\s*(Add|Rev|Corr)\s*\.?\s*(\d+))?",
     re.IGNORECASE,
 )
