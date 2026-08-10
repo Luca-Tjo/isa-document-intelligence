@@ -160,9 +160,23 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
 
    **Everything derived from text fails silently for these documents.**
 
-   **Attempted 2026-08-07, not solved.** `scripts/ocr_scanned.py` renders pages
-   with pypdfium2 and sends them to a vision model. The plumbing works — render,
-   authenticate, call, store — but no suitable model is available yet:
+   **SOLVED 2026-08-07 — OCR running.** `scripts/ocr_scanned.py` renders pages
+   with pypdfium2 and sends them to `@cf/meta/llama-3.2-11b-vision-instruct`.
+   Verified as genuine transcription before the full run: output contains real
+   document numbers and wording (`Note No. ISA/EOSG/2020/184`, `Government of
+   Tuvalu … MFAT: 149/19`).
+
+   **The licence gate is not in the dashboard.** Cloudflare gates Meta's models
+   behind an agreement accepted by sending the model the single word `agree` —
+   there is no UI control, which is why it could not be found. See
+   `scripts/accept_llama_licence.py`. Only the account owner should run it.
+
+   **When OCR finishes, re-run the downstream steps** so these documents gain
+   what the readable ones already have:
+   `recheck_codes --apply`, `detect_language --apply`, `classify`,
+   `apply_enrichment`, `build_chunks`, `embed_chunks`, `generate_review`.
+
+   Models tried and rejected on the way:
 
    | Model | Outcome |
    |---|---|

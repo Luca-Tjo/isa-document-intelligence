@@ -46,7 +46,11 @@ ACCOUNT_ID = "d1b286247e1aab2ef2317504e0b4fbb2"
 # captions images rather than transcribing them, returning plausible prose that
 # is not the page text.
 MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"
-WORKERS = 4
+# Vision inference takes ~40s per page, so throughput is bound by concurrency
+# rather than by anything local. At 4 workers the full corpus needed 13 hours.
+# This traffic goes to our own Cloudflare account and costs the ISA server
+# nothing, so there is no reason to be sparing.
+WORKERS = 14
 RENDER_SCALE = 2.0          # ~150 dpi; enough for scanned text, small enough to send
 MAX_SIDE = 1600
 
@@ -86,8 +90,23 @@ def token() -> str:
     return _token or refresh_token()
 
 
+_render_lock = threading.Lock()
+
+
 def render_page(pdf_path: Path, page_no: int) -> bytes | None:
-    """Render one PDF page to JPEG bytes."""
+    """
+    Render one PDF page to JPEG bytes.
+
+    pypdfium2 wraps a C library that is NOT thread-safe. At 4 workers this
+    happened to survive; at 14 it failed on 4,739 of 4,767 pages with "render
+    failed". Rendering is serialised behind a lock — it takes ~0.1s against a
+    ~40s inference call, so throughput is unaffected.
+    """
+    with _render_lock:
+        return _render(pdf_path, page_no)
+
+
+def _render(pdf_path: Path, page_no: int) -> bytes | None:
     try:
         pdf = pdfium.PdfDocument(str(pdf_path))
         page = pdf[page_no - 1]
