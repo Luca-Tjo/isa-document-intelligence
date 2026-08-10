@@ -41,9 +41,11 @@ ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "metadata.sqlite"
 
 ACCOUNT_ID = "d1b286247e1aab2ef2317504e0b4fbb2"
-# llama-3.2-11b-vision-instruct requires accepting a model licence first, which
-# is the account owner's decision to make, so a model without that gate is used.
-MODEL = "@cf/llava-hf/llava-1.5-7b-hf"
+# Requires Cloudflare's model licence, accepted once via
+# scripts/accept_llama_licence.py. llava-1.5 was tried first and rejected: it
+# captions images rather than transcribing them, returning plausible prose that
+# is not the page text.
+MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"
 WORKERS = 4
 RENDER_SCALE = 2.0          # ~150 dpi; enough for scanned text, small enough to send
 MAX_SIDE = 1600
