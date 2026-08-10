@@ -1,0 +1,225 @@
+# ISA Document Intelligence Platform — project state
+
+Written 2026-08-07. Read this first when picking the project up.
+
+Companion to `README.md` (what the tool is) — this file records **where the work
+got to, what was decided and why, and what is still wrong**.
+
+---
+
+## Where the build is
+
+| Step | State |
+|---|---|
+| 0 · Local toolchain | Done |
+| 1 · Cloudflare + GitHub | Done |
+| 2 · WordPress metadata harvest | Done |
+| 3 · Classifier | Done, being refined against review |
+| 4 · Download, dedupe, upload to R2 | Done |
+| 5 · Text extraction, AI titles, embedding | Done |
+| **6 · RAG query Worker** | **Not started — next** |
+| 7 · Cron job and July backfill | Not started |
+| 8–9 · Document browser and chatbot UI | Prototype only (the review page) |
+
+**Spent so far: ~$3.50 one-time.** Running cost ~$0.40/month.
+
+---
+
+## Corpus, in numbers
+
+| | |
+|---|---|
+| Files downloaded | 24,457 (zero failures) |
+| Unique blobs after dedupe | 19,920 (4,537 duplicates collapsed, 18.6%) |
+| Stored in R2 | All, verified byte-identical on sample |
+| Pages of text extracted | 171,667 |
+| Words | 54 million |
+| Passages embedded | 183,110 (100%) |
+| Documents after grouping language versions | 10,557 |
+| Scanned pages needing OCR | 4,770 (2.78%) — never actually run |
+
+---
+
+## Architecture decisions worth not re-litigating
+
+**Storage is keyed by content hash, not folder path.** R2 objects are named
+`docs/{sha256[:2]}/{sha256}.{ext}`. Folder structure lives in D1. This means
+reorganising folders is a database UPDATE, not thousands of object copies — which
+matters because the structure has already been reorganised three times. Identical
+content is stored once automatically.
+
+**Embedding model is `@cf/baai/bge-m3`, 1024 dimensions.** The dimension count was
+*measured*, not assumed, because a Vectorize index's dimensions are permanent.
+Chosen over Cloudflare's default `bge-base-en-v1.5` because that model is
+English-only and 26% of the corpus is not English. Verified working: an English
+query returned a French passage as its top match at 0.753.
+
+**Display labels use U+2013 EN DASH**, not a hyphen or em dash:
+`ISBA/27/C/4 – Title of Document`. Pinned in `wrangler.toml` as
+`LABEL_SEPARATOR` and asserted by the Worker health check.
+
+**Folders vs collections.** A folder is where a file lives (one); a collection is
+a way of finding it (many). Without the split, a file linked from both
+`documents` and `mining_code` lost its Mining Code identity — that collection
+showed 1 document instead of 523.
+
+**Threads, not submitters.** Draft-regulation submissions are filed under the
+regulation they discuss (`Draft-Regulations/DR-33/`), not the country that sent
+them. 2,926 submissions across 156 regulations.
+
+---
+
+## Things learned about the corpus that are written down nowhere else
+
+- **Language versions contain identical content.** For search, only the English
+  version is needed; the other five are redundant. 949 document groups have four
+  or more language versions.
+- **`sb-` and `fm-` are the same series in two languages** — *seabed* (English)
+  and *fonds marins* (French). Confirmed by matched numbering (`sb-20-3` /
+  `fm-20-3`). Without this, 119 French documents would be indexed as English.
+- **`IPW`** = Indicative Plan of Work. **`CFP`** = Call for Proposals (kept in the
+  corpus).
+- **ISA covers print the document symbol split around the organisation's name**:
+  `ISBA International Seabed Authority /25/FC/2`. See the bug section below.
+- **The WordPress `media` API is useless for titles** — 30/30 sampled titles were
+  byte-identical to the filename slug. The real catalogue is the `documents` post
+  type (1,800 entries with canonical codes).
+- **3,422 files are named only by UN symbol number** (`2603309A`), which encodes
+  nothing about session or body.
+- **Six ISA publication pages return HTTP 500** but still render their content
+  before crashing — the file links are in the markup. Reported to IT; list in the
+  commit history.
+- One `status=private` row was a **WordPress database export left in the public
+  uploads directory**, containing an admin email. Excluded by ID `4647` and
+  flagged to IT.
+
+---
+
+## Bugs found and fixed — worth knowing so they are not reintroduced
+
+**Document symbols read from the wrong place (37.3% wrong → 0.8%).**
+UN documents cite other documents on page 1. The extractor took the first ISBA
+code it found, often a citation. Restricting to the header helped; the real fix
+was realising the symbol is printed split around the organisation name, so the
+pattern never matched the actual symbol. ~1,000 documents had been assigned
+another document's code, which would have produced confidently wrong citations.
+
+**68 rows silently lost on CSV load.** The CSV's `id` column was used as the
+primary key, but 247 rows have a blank id; SQLite auto-assigned values that later
+collided with real ids, and `INSERT OR REPLACE` overwrote them. Now uses a
+synthetic key and asserts `stored == parsed`.
+
+**Harvester marked incomplete work as done.** A failed request was
+indistinguishable from reaching the end of a result set, so one network blip could
+silently truncate a post type forever. Now verifies against the API's own
+`X-WP-Total`. Covered by `scripts/test_completion_guard.py`.
+
+**Chunks of 1.7 million characters.** `(cid:0)(cid:0)…` is what pdfplumber emits
+for broken font encodings. Because the run has no spaces it counted as one
+"word", so word-based limits never fired. Chunks are now capped by characters and
+unmappable pages are discarded.
+
+**Scanned-page test was wrong.** The plan said "fewer than 100 words = scanned",
+which flags 30% of pages — title pages, tables. The correct test (no text AND an
+image present) gives 2.3%. That is the difference between OCR costing ~£70 and
+~£0.70.
+
+**Embedding batches sized by count, not content.** 25 passages is 19,000 tokens of
+English but 75,000 of Chinese, which tokenises near one token per character.
+Batches are now built to a character budget.
+
+**glm-4.7-flash returned nothing.** It is a reasoning model: it spent its whole
+token budget deliberating and produced no answer, costing $0.04 across 200
+documents before this was noticed. Cloudflare's catalogue does not mention this.
+`llama-3.1-8b-instruct` answers directly and parsed 199/200.
+
+---
+
+## Known problems, unresolved
+
+1. **`Other/` holds 2,801 files (11.5%).** Needs more family rules, or content-based
+   classification of the residue.
+2. **4,932 files (20%) have no detected language.** Mostly catalogue-matched
+   documents that skipped AI enrichment. Filenames like `isba-16a-12rev1` carry no
+   language marker. Language versions of a document could be inferred by position
+   within a document group.
+3. **~4,000 passages are garbled Russian** — legacy PDFs with broken character
+   encoding. Since language versions duplicate content, the fix is to exclude
+   non-English from chatbot results rather than repair the text.
+4. **662 documents still show a raw filename** as their label.
+5. **Duplicate-language results** — the chatbot will return the same passage in six
+   languages unless filtered. Filter at query time by joining chunk → language in
+   D1; no re-embedding needed.
+6. **The `isba` document group has 69 files** wrongly merged — documents named just
+   `isba` with no distinguishing code.
+7. **D1 has no data in it yet.** Chunk text lives only in the local SQLite. Step 6
+   needs it uploaded, with FTS5 enabled.
+
+---
+
+## Working agreement with Luca
+
+- **He has no coding background.** Explain in plain terms *as the work happens*,
+  not just before it. Prefer analogies over precise terminology.
+- **When data looks wrong, show him the raw data and ask** — do not infer a
+  precedence rule from a handful of examples. He caught the document-symbol bug by
+  sending a screenshot of a cover page.
+- **Show before acting**: he reviews classification through the generated HTML page
+  and spot-checks documents in folders.
+- **Titles in English** with a language suffix (`_fr`, `_ar`), never in the source
+  language.
+- **Be careful with isa.org.jm** — live production site. All scrapers are strictly
+  sequential with adaptive backoff and stand down entirely if it struggles.
+- Auth is deliberately deferred to the end; the documents are already public. But
+  a rate limit on the chatbot is worth having before launch, since queries cost
+  money and the endpoint will be public.
+
+---
+
+## Local layout
+
+```
+C:\isa-docs\
+  data\metadata.sqlite            everything: registry, pages, chunks, enrichment
+  data\downloads\{xx}\{sha}.pdf   19,920 unique files, 9.7 GB
+  data\classification-review.html the review browser
+  scripts\                        the pipeline, in run order below
+  .dev.vars                       R2 credentials (gitignored)
+```
+
+**Pipeline order:**
+
+```bash
+python scripts/harvest_metadata.py     # WordPress catalogue -> metadata.sqlite
+python scripts/classify.py             # folders, threads, collections, labels
+python scripts/download_corpus.py      # fetch + dedupe by SHA-256
+python scripts/upload_to_r2.py         # push blobs to R2
+python scripts/extract_text.py         # pdfplumber, page by page
+python scripts/recheck_codes.py --apply  # header-only symbol extraction
+python scripts/ai_enrich.py            # English titles via Workers AI
+python scripts/apply_enrichment.py     # merge into the registry, re-route folders
+python scripts/build_chunks.py         # passages for search
+python scripts/embed_chunks.py         # bge-m3 -> Vectorize
+python scripts/generate_review.py      # rebuild the review browser
+```
+
+Note `classify.py` runs before codes are extracted, so `apply_enrichment.py`
+re-routes documents into the session hierarchy afterwards. That ordering is
+deliberate but easy to trip over.
+
+**Cloudflare resources** (account `d1b286247e1aab2ef2317504e0b4fbb2`):
+R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
+(1024 dims, cosine), Worker at `isa-documents.ltjossem.workers.dev` serving
+`/health`.
+
+---
+
+## Next step
+
+**Step 6 — the RAG query Worker.** Needs, in order:
+
+1. Upload chunk text to D1 and enable FTS5 (nothing is in D1 yet)
+2. Hybrid retrieval: Vectorize semantic + D1 keyword, merged by Reciprocal Rank
+   Fusion, top 10 to the LLM
+3. Filter non-English duplicates at query time
+4. Return citations using `display_label` so they match the browser exactly
