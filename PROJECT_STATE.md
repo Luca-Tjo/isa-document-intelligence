@@ -1,8 +1,8 @@
-# ISA Document Intelligence Platform — project state
+﻿# ISA Document Intelligence Platform â€” project state
 
 Last updated 2026-08-07. Read this first when picking the project up.
 
-Companion to `README.md` (what the tool is) — this file records **where the work
+Companion to `README.md` (what the tool is) â€” this file records **where the work
 got to, what was decided and why, and what is still wrong**.
 
 > **Keep this current.** Update it with every push: move steps between the status
@@ -16,15 +16,15 @@ got to, what was decided and why, and what is still wrong**.
 
 | Step | State |
 |---|---|
-| 0 · Local toolchain | Done |
-| 1 · Cloudflare + GitHub | Done |
-| 2 · WordPress metadata harvest | Done |
-| 3 · Classifier | Done, being refined against review |
-| 4 · Download, dedupe, upload to R2 | Done |
-| 5 · Text extraction, AI titles, embedding | Done |
-| **6 · RAG query Worker** | **Not started — next** |
-| 7 · Cron job and July backfill | Not started |
-| 8–9 · Document browser and chatbot UI | Prototype only (the review page) |
+| 0 Â· Local toolchain | Done |
+| 1 Â· Cloudflare + GitHub | Done |
+| 2 Â· WordPress metadata harvest | Done |
+| 3 Â· Classifier | Done, being refined against review |
+| 4 Â· Download, dedupe, upload to R2 | Done |
+| 5 Â· Text extraction, AI titles, embedding | Done |
+| **6 Â· RAG query Worker** | **Not started â€” next** |
+| 7 Â· Cron job and July backfill | Not started |
+| 8â€“9 Â· Document browser and chatbot UI | Prototype only (the review page) |
 
 **Spent so far: ~$3.50 one-time.** Running cost ~$0.40/month.
 
@@ -41,7 +41,7 @@ got to, what was decided and why, and what is still wrong**.
 | Words | 54 million |
 | Passages embedded | 183,110 (100%) |
 | Documents after grouping language versions | 10,557 |
-| Scanned pages needing OCR | 4,770 (2.78%) — never actually run |
+| Scanned pages needing OCR | 4,770 (2.78%) â€” never actually run |
 
 ---
 
@@ -49,7 +49,7 @@ got to, what was decided and why, and what is still wrong**.
 
 **Storage is keyed by content hash, not folder path.** R2 objects are named
 `docs/{sha256[:2]}/{sha256}.{ext}`. Folder structure lives in D1. This means
-reorganising folders is a database UPDATE, not thousands of object copies — which
+reorganising folders is a database UPDATE, not thousands of object copies â€” which
 matters because the structure has already been reorganised three times. Identical
 content is stored once automatically.
 
@@ -60,12 +60,12 @@ English-only and 26% of the corpus is not English. Verified working: an English
 query returned a French passage as its top match at 0.753.
 
 **Display labels use U+2013 EN DASH**, not a hyphen or em dash:
-`ISBA/27/C/4 – Title of Document`. Pinned in `wrangler.toml` as
+`ISBA/27/C/4 â€“ Title of Document`. Pinned in `wrangler.toml` as
 `LABEL_SEPARATOR` and asserted by the Worker health check.
 
 **Folders vs collections.** A folder is where a file lives (one); a collection is
 a way of finding it (many). Without the split, a file linked from both
-`documents` and `mining_code` lost its Mining Code identity — that collection
+`documents` and `mining_code` lost its Mining Code identity â€” that collection
 showed 1 document instead of 523.
 
 **Threads, not submitters.** Draft-regulation submissions are filed under the
@@ -79,20 +79,20 @@ them. 2,926 submissions across 156 regulations.
 - **Language versions contain identical content.** For search, only the English
   version is needed; the other five are redundant. 949 document groups have four
   or more language versions.
-- **`sb-` and `fm-` are the same series in two languages** — *seabed* (English)
+- **`sb-` and `fm-` are the same series in two languages** â€” *seabed* (English)
   and *fonds marins* (French). Confirmed by matched numbering (`sb-20-3` /
   `fm-20-3`). Without this, 119 French documents would be indexed as English.
 - **`IPW`** = Indicative Plan of Work. **`CFP`** = Call for Proposals (kept in the
   corpus).
 - **ISA covers print the document symbol split around the organisation's name**:
   `ISBA International Seabed Authority /25/FC/2`. See the bug section below.
-- **The WordPress `media` API is useless for titles** — 30/30 sampled titles were
+- **The WordPress `media` API is useless for titles** â€” 30/30 sampled titles were
   byte-identical to the filename slug. The real catalogue is the `documents` post
   type (1,800 entries with canonical codes).
 - **3,422 files are named only by UN symbol number** (`2603309A`), which encodes
   nothing about session or body.
 - **Six ISA publication pages return HTTP 500** but still render their content
-  before crashing — the file links are in the markup. Reported to IT; list in the
+  before crashing â€” the file links are in the markup. Reported to IT; list in the
   commit history.
 - One `status=private` row was a **WordPress database export left in the public
   uploads directory**, containing an admin email. Excluded by ID `4647` and
@@ -100,9 +100,9 @@ them. 2,926 submissions across 156 regulations.
 
 ---
 
-## Bugs found and fixed — worth knowing so they are not reintroduced
+## Bugs found and fixed â€” worth knowing so they are not reintroduced
 
-**Document symbols read from the wrong place (37.3% wrong → 0.8%).**
+**Document symbols read from the wrong place (37.3% wrong â†’ 0.8%).**
 UN documents cite other documents on page 1. The extractor took the first ISBA
 code it found, often a citation. Restricting to the header helped; the real fix
 was realising the symbol is printed split around the organisation name, so the
@@ -119,15 +119,15 @@ indistinguishable from reaching the end of a result set, so one network blip cou
 silently truncate a post type forever. Now verifies against the API's own
 `X-WP-Total`. Covered by `scripts/test_completion_guard.py`.
 
-**Chunks of 1.7 million characters.** `(cid:0)(cid:0)…` is what pdfplumber emits
+**Chunks of 1.7 million characters.** `(cid:0)(cid:0)â€¦` is what pdfplumber emits
 for broken font encodings. Because the run has no spaces it counted as one
 "word", so word-based limits never fired. Chunks are now capped by characters and
 unmappable pages are discarded.
 
 **Scanned-page test was wrong.** The plan said "fewer than 100 words = scanned",
-which flags 30% of pages — title pages, tables. The correct test (no text AND an
-image present) gives 2.3%. That is the difference between OCR costing ~£70 and
-~£0.70.
+which flags 30% of pages â€” title pages, tables. The correct test (no text AND an
+image present) gives 2.3%. That is the difference between OCR costing ~Â£70 and
+~Â£0.70.
 
 **Embedding batches sized by count, not content.** 25 passages is 19,000 tokens of
 English but 75,000 of Chinese, which tokenises near one token per character.
@@ -138,24 +138,32 @@ token budget deliberating and produced no answer, costing $0.04 across 200
 documents before this was noticed. Cloudflare's catalogue does not mention this.
 `llama-3.1-8b-instruct` answers directly and parsed 199/200.
 
+**Document series sorted as text, not numbers.** ISBA/2/C/10 appeared before
+ISBA/2/C/3, because "1" precedes "3" character by character. The review page now
+splits the code into parts and compares the numbers as numbers, with sub-types
+ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them.
+
 ---
 
 ## Known problems, unresolved
 
 1. **`Other/` holds 2,801 files (11.5%).** Needs more family rules, or content-based
    classification of the residue.
-2. **4,932 files (20%) have no detected language.** Mostly catalogue-matched
-   documents that skipped AI enrichment. Filenames like `isba-16a-12rev1` carry no
-   language marker. Language versions of a document could be inferred by position
-   within a document group.
-3. **~4,000 passages are garbled Russian** — legacy PDFs with broken character
+2. ~~4,932 files have no detected language.~~ **Fixed 2026-08-07** — detected from
+   document text rather than filenames. Script identifies Russian, Arabic and
+   Chinese outright; function-word frequency separates English, French and
+   Spanish. Agreed with the existing filename-derived language on 18,085
+   documents, filled 4,067 gaps and corrected 269 wrong guesses. Coverage
+   79.8% → 96.5%. The remaining 865 are scanned or garbled pages with too little
+   text to judge. See `scripts/detect_language.py`.
+3. **~4,000 passages are garbled Russian** â€” legacy PDFs with broken character
    encoding. Since language versions duplicate content, the fix is to exclude
    non-English from chatbot results rather than repair the text.
 4. **662 documents still show a raw filename** as their label.
-5. **Duplicate-language results** — the chatbot will return the same passage in six
-   languages unless filtered. Filter at query time by joining chunk → language in
+5. **Duplicate-language results** â€” the chatbot will return the same passage in six
+   languages unless filtered. Filter at query time by joining chunk â†’ language in
    D1; no re-embedding needed.
-6. **The `isba` document group has 69 files** wrongly merged — documents named just
+6. **The `isba` document group has 69 files** wrongly merged â€” documents named just
    `isba` with no distinguishing code.
 7. **D1 has no data in it yet.** Chunk text lives only in the local SQLite. Step 6
    needs it uploaded, with FTS5 enabled.
@@ -166,14 +174,14 @@ documents before this was noticed. Cloudflare's catalogue does not mention this.
 
 - **He has no coding background.** Explain in plain terms *as the work happens*,
   not just before it. Prefer analogies over precise terminology.
-- **When data looks wrong, show him the raw data and ask** — do not infer a
+- **When data looks wrong, show him the raw data and ask** â€” do not infer a
   precedence rule from a handful of examples. He caught the document-symbol bug by
   sending a screenshot of a cover page.
 - **Show before acting**: he reviews classification through the generated HTML page
   and spot-checks documents in folders.
 - **Titles in English** with a language suffix (`_fr`, `_ar`), never in the source
   language.
-- **Be careful with isa.org.jm** — live production site. All scrapers are strictly
+- **Be careful with isa.org.jm** â€” live production site. All scrapers are strictly
   sequential with adaptive backoff and stand down entirely if it struggles.
 - Auth is deliberately deferred to the end; the documents are already public. But
   a rate limit on the chatbot is worth having before launch, since queries cost
@@ -221,7 +229,7 @@ R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
 
 ## Next step
 
-**Step 6 — the RAG query Worker.** Needs, in order:
+**Step 6 â€” the RAG query Worker.** Needs, in order:
 
 1. Upload chunk text to D1 and enable FTS5 (nothing is in D1 yet)
 2. Hybrid retrieval: Vectorize semantic + D1 keyword, merged by Reciprocal Rank

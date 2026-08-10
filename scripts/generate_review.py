@@ -14,6 +14,7 @@ Output: data/classification-review.html  (open it from the data/ folder so the
 """
 
 import json
+import re
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
@@ -99,7 +100,32 @@ for (folder, _), entry in groups.items():
     for depth in range(1, len(parts) + 1):
         folder_counts["/".join(parts[:depth])] += 1
 
-documents.sort(key=lambda d: (d["f"], d["c"] or "zzz", d["t"]))
+def document_order(doc: dict):
+    """
+    Sort documents the way a person reads a document series.
+
+    Plain text sorting puts ISBA/2/C/10 before ISBA/2/C/3, because "1" precedes
+    "3" character by character. Splitting the code into its parts and comparing
+    the numbers as numbers gives 1, 2, 3 … 10, 11.
+
+    Sub-types order after the plain series: ISBA/2/C/9 then ISBA/2/C/L.1 then
+    ISBA/2/C/CRP.1, which is how ISA lists them.
+    """
+    code = doc["c"] or ""
+    match = re.match(
+        r"ISBA/(\d+)/(A|C|LTC|FC)/(?:(L|CRP|INF|WP)\.)?(\d+)"
+        r"(?:/(Add|Rev|Corr)\.(\d+))?$", code)
+    if not match:
+        # Uncoded documents sort last, alphabetically by title.
+        return (1, 0, "", 0, 0, doc["t"].lower())
+
+    session, body, subtype, number, revtype, revnum = match.groups()
+    subtype_rank = {"": 0, "L": 1, "CRP": 2, "INF": 3, "WP": 4}.get(subtype or "", 5)
+    return (0, int(session), f"{subtype_rank}", int(number),
+            int(revnum or 0), doc["t"].lower())
+
+
+documents.sort(key=lambda d: (d["f"], document_order(d)))
 
 payload = {
     "docs": documents,
