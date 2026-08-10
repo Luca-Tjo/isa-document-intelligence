@@ -1,9 +1,14 @@
 # ISA Document Intelligence Platform — project state
 
-Written 2026-08-07. Read this first when picking the project up.
+Last updated 2026-08-07. Read this first when picking the project up.
 
 Companion to `README.md` (what the tool is) — this file records **where the work
 got to, what was decided and why, and what is still wrong**.
+
+> **Keep this current.** Update it with every push: move steps between the status
+> table, add bugs to the bug section once fixed, and add or clear entries under
+> known problems. It is the only place the reasoning behind decisions is written
+> down, and it is what makes the project resumable by someone starting cold.
 
 ---
 
