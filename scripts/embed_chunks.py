@@ -44,10 +44,15 @@ MODEL = "@cf/baai/bge-m3"
 INDEX = "isa-documents"
 DIMENSIONS = 1024              # measured, not assumed — see wrangler.toml
 
-# Passages per embedding call. bge-m3 accepts 60,000 tokens per request; with a
-# 3,000-character cap per passage, 25 leaves comfortable headroom even for
-# Chinese and Arabic, which tokenise less efficiently than English.
-EMBED_BATCH = 25
+# bge-m3 accepts 60,000 tokens per request. A fixed passage count cannot respect
+# that: English runs roughly one token per four characters, but Chinese and
+# Arabic approach one token per character, so 25 passages of 3,000 characters is
+# 19,000 tokens of English and 75,000 of Chinese.
+#
+# Batches are therefore built to a CHARACTER budget, assuming the worst case of
+# one token per character, with headroom.
+EMBED_BATCH = 25            # upper bound on passages per call
+CHAR_BUDGET = 40_000        # and never more than this many characters
 UPSERT_BATCH = 500             # vectors per Vectorize upsert
 WORKERS = 4
 
@@ -185,7 +190,19 @@ def main() -> None:
 
     refresh_token()
 
-    batches = [rows[i:i + EMBED_BATCH] for i in range(0, len(rows), EMBED_BATCH)]
+    # Build batches that respect both the passage count and the character budget.
+    batches: list[list] = []
+    current: list = []
+    current_chars = 0
+    for row in rows:
+        size = len(row[4])
+        if current and (len(current) >= EMBED_BATCH or current_chars + size > CHAR_BUDGET):
+            batches.append(current)
+            current, current_chars = [], 0
+        current.append(row)
+        current_chars += size
+    if current:
+        batches.append(current)
     embedded = failed = 0
     pending_vectors: list[dict] = []
     pending_ids: list[str] = []

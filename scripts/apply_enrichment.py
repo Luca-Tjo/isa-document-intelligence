@@ -20,8 +20,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import sqlite3
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from classify import CONFIG, folder_for, parse_code  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "data" / "metadata.sqlite"
@@ -98,7 +103,7 @@ def main() -> None:
     rows = connection.execute("""
         SELECT c.row_key, c.title, c.canonical_code, c.human_title,
                c.language, c.language_conf, c.display_label,
-               c.thread, c.submitter,
+               c.thread, c.submitter, c.folder,
                e.code            AS text_code,
                e.internal_date   AS text_date,
                a.title           AS ai_title,
@@ -120,9 +125,11 @@ def main() -> None:
 
     stats["generic_disambiguated"] = 0
 
+    stats["moved_to_session"] = 0
+
     for (row_key, filename, code, human_title, language, language_conf,
-         old_label, thread, submitter, text_code, text_date, ai_title,
-         ai_language, ai_code, ai_date, ai_confidence) in rows:
+         old_label, thread, submitter, old_folder, text_code, text_date,
+         ai_title, ai_language, ai_code, ai_date, ai_confidence) in rows:
 
         new_code = code
         new_title = human_title
@@ -162,6 +169,19 @@ def main() -> None:
             new_date = text_date or ai_date
             stats["date_recovered"] += 1
 
+        # --- folder: route into the session hierarchy once a code is known ---
+        #
+        # The classifier runs BEFORE codes are read from document text, so a
+        # document whose code only appears inside the PDF was filed by filename
+        # alone — 2,351 official documents ended up outside Sessions/. Now that
+        # the code is known, put them where they belong.
+        new_folder = old_folder
+        if new_code and not old_folder.startswith("Sessions/"):
+            parts = parse_code(new_code)
+            if parts and parts["body"] in CONFIG["bodies"]:
+                new_folder = folder_for(parts)
+                stats["moved_to_session"] += 1
+
         is_generic = bool(new_title) and new_title in generic_titles
         if is_generic:
             stats["generic_disambiguated"] += 1
@@ -173,7 +193,7 @@ def main() -> None:
             stats["label_changed"] += 1
 
         updates.append((new_code, new_title, new_language, new_date,
-                        new_label, row_key))
+                        new_label, new_folder, row_key))
 
     print(f"Rows examined: {len(rows):,}\n")
     for key, value in stats.items():
@@ -181,7 +201,7 @@ def main() -> None:
 
     if args.dry_run:
         print("\nDry run — nothing written. Sample of changes:\n")
-        for new_code, new_title, _, _, new_label, row_key in updates[:12]:
+        for new_code, new_title, _, _, new_label, _, row_key in updates[:12]:
             old = connection.execute(
                 "SELECT display_label FROM classified WHERE row_key = ?", (row_key,)
             ).fetchone()[0]
@@ -191,13 +211,16 @@ def main() -> None:
         connection.close()
         return
 
-    connection.execute("ALTER TABLE classified ADD COLUMN publication_date TEXT")
-    connection.commit()
+    try:
+        connection.execute("ALTER TABLE classified ADD COLUMN publication_date TEXT")
+        connection.commit()
+    except sqlite3.OperationalError:
+        pass          # column already present from a previous run
 
     connection.executemany("""
         UPDATE classified
         SET canonical_code = ?, human_title = ?, language = ?,
-            publication_date = ?, display_label = ?
+            publication_date = ?, display_label = ?, folder = ?
         WHERE row_key = ?
     """, updates)
     connection.commit()
