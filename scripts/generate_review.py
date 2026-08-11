@@ -45,7 +45,12 @@ rows = connection.execute("""
 # --- collapse files into documents -----------------------------------------
 groups: dict[tuple[str, str], dict] = {}
 for row in rows:
-    key = (row["folder"], row["document_group"] or row["title"])
+    # Group by CODE where there is one. document_group varies with how a
+    # document's identity was established — catalogue join versus filename
+    # parse — so the same document appeared as several separate entries:
+    # ISBA/1/A/L.1/Rev.1 showed three times, each with a few languages.
+    # The code is the document's identity, so it is the grouping key.
+    key = (row["folder"], row["canonical_code"] or row["document_group"] or row["title"])
     entry = groups.setdefault(key, {
         "folder": row["folder"],
         "code": row["canonical_code"],
@@ -89,22 +94,42 @@ LANG_SUFFIX = re.compile(r"_(en|fr|es|ru|ar|ch)\s*$", re.IGNORECASE)
 
 for (folder, _), entry in groups.items():
     files = entry["files"]
-    seen = set()
-    unique = []
-    for f in sorted(files, key=lambda f: LANGUAGE_ORDER.index(f["l"])
-                    if f["l"] in LANGUAGE_ORDER else 9):
-        if f["p"] and f["p"] in seen:
-            continue
-        seen.add(f["p"])
-        unique.append(f)
+
+    # One link per language. A document often has several files for the same
+    # language — WordPress re-uploads, or the same text reissued under a new UN
+    # symbol — and listing "English English French French" helps nobody. The
+    # cleanest-named file wins: no _N re-upload marker, then the longest name,
+    # which tends to be the fuller original rather than a truncated duplicate.
+    def file_rank(f):
+        name = f["n"] or ""
+        reupload = 1 if re.search(r"_\d+$", name) else 0
+        return (reupload, -len(name))
+
+    best_per_language: dict[str, dict] = {}
+    for f in sorted(files, key=file_rank):
+        language = f["l"] or "?"
+        if language not in best_per_language and f["p"]:
+            best_per_language[language] = f
+
+    unique = sorted(
+        best_per_language.values(),
+        key=lambda f: LANGUAGE_ORDER.index(f["l"]) if f["l"] in LANGUAGE_ORDER else 9,
+    )
+    hidden = len(files) - len(unique)
+
+    # The heading names the document; the pills name its languages. A language
+    # suffix on the heading ("… Agenda of the Assembly_es") is noise there, and
+    # misleading when the group holds several languages.
+    label = LANG_SUFFIX.sub("", entry["label"] or entry["files"][0]["n"] or "").strip()
 
     documents.append({
         "f": folder,
-        "t": entry["label"] or entry["files"][0]["n"],
+        "t": label,
         "c": entry["code"] or "",
         "d": (entry["date"] or "")[:10],
         "s": entry["source"] or "",
         "v": unique,
+        "h": hidden,          # duplicate files collapsed behind the pills
     })
 
     # Count against the folder and all its ancestors.
@@ -288,9 +313,10 @@ function drawList() {
           : `<span class="v miss">${name}</span>`;
       }).join('');
       const meta = [d.d, d.s].filter(Boolean).join(' · ');
+      const dup = d.h ? ` · ${d.h} duplicate${d.h>1?'s':''} hidden` : '';
       return `<div class="doc">
         <div class="dt">${escapeHtml(d.t)}</div>
-        <div class="dmeta"><span>${meta}</span><span>${d.v.length} file${d.v.length>1?'s':''}</span></div>
+        <div class="dmeta"><span>${meta}</span><span>${d.v.length} language${d.v.length>1?'s':''}${dup}</span></div>
         <div class="vers">${versions}</div>
       </div>`;
     }).join('') +
