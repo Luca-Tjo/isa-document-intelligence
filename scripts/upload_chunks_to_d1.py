@@ -40,8 +40,12 @@ DATABASE_ID = "17d79331-c153-42e5-8cc1-acd86887c34d"
 # D1 rejects statements over roughly 100 KB (SQLITE_TOOBIG). Passages run to
 # 3,000 characters, so batches are sized by total CHARACTERS rather than row
 # count — 120 rows was fine for short passages and far too large for long ones.
-BATCH = 40
-CHAR_BUDGET = 60_000
+#
+# Escaping doubles every apostrophe, and the INSERT wrapper adds its own
+# overhead, so the SQL sent is materially larger than the text it carries.
+# 60,000 characters of passage still produced statements over D1's limit.
+BATCH = 12
+CHAR_BUDGET = 18_000
 
 CONFIG_PATHS = [
     Path.home() / "AppData" / "Roaming" / "xdg.config" / ".wrangler" / "config" / "default.toml",
@@ -153,9 +157,14 @@ def main() -> None:
         WHERE cl.chatbot_eligible = 1
         GROUP BY ch.chunk_id
     """).fetchall()
+    # The read connection must be closed before opening a writer: SQLite holds
+    # a lock for the life of the SELECT, and writing while it is open fails with
+    # "database is locked". rows is already materialised, so nothing is lost.
+    local.close()
+
     # Resume: skip anything already sent. Tracked locally rather than by
     # querying D1, which would mean fetching 90,000 ids over the network.
-    local_write = sqlite3.connect(DB)
+    local_write = sqlite3.connect(DB, timeout=30)
     local_write.execute(
         "CREATE TABLE IF NOT EXISTS d1_sent (chunk_id TEXT PRIMARY KEY)")
     local_write.commit()
@@ -195,6 +204,15 @@ def main() -> None:
             "(chunk_id, doc, page, label, code, folder, language, pubdate, text) "
             f"VALUES {values}", tok=tok)
 
+        # A batch that is still too long is split and retried rather than lost.
+        if not result.get("success") and len(batch) > 1 and \
+                "TOOBIG" in str(result.get("errors", "")):
+            half = len(batch) // 2
+            batches.insert(batches.index(batch) + 1, batch[:half])
+            batches.insert(batches.index(batch) + 2, batch[half:])
+            progress.update(len(batch))
+            continue
+
         if result.get("success"):
             fts = ",".join(
                 "(" + escape(r[0]) + "," + escape(r[3][:3000]) + ")" for r in batch)
@@ -214,7 +232,7 @@ def main() -> None:
 
     progress.close()
     print(f"\nUploaded {sent:,}  |  failed {failed:,}")
-    local.close()
+    local_write.close()
 
 
 if __name__ == "__main__":
