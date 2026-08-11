@@ -1,94 +1,242 @@
 /**
- * ISA Document Intelligence Platform — Worker entry point.
+ * ISA Document Intelligence Platform — API Worker.
  *
- * For now this is a health check: it asks each connected Cloudflare service
- * whether it is reachable and reports what it found. The real document browser
- * and chatbot endpoints are added in later steps.
+ * Endpoints
+ *   GET  /health          service checks
+ *   POST /ask             ask a question, get an answer with citations
+ *   GET  /ask?q=...       same, for links and quick testing
  *
- * Visit /health to run the checks.
+ * HOW AN ANSWER IS BUILT
+ * ----------------------
+ * 1. The question is embedded with bge-m3, the same model used on the corpus.
+ * 2. Two searches run in parallel:
+ *      - Vectorize finds passages by MEANING, so a question can match text that
+ *        shares none of its words, and works across all six UN languages.
+ *      - D1's FTS5 finds passages by KEYWORD, which catches what meaning-based
+ *        search misses: an exact document code, a contractor's name, a figure.
+ * 3. Results merge by Reciprocal Rank Fusion — a passage ranked well by both
+ *    beats one ranked highly by either alone.
+ * 4. The top passages and the question go to the LLM, which must answer only
+ *    from what it is given.
+ * 5. Citations carry the document label, page number and a verbatim excerpt so
+ *    a reader can check the answer against the source.
+ *
+ * SCOPE
+ * -----
+ * Only documents under Sessions/ are searchable — ISA's official record. A
+ * country's proposal should not be quoted back as though it were the
+ * Authority's position. Enforced at upload: nothing else is in D1.
  */
 
-async function checkR2(env) {
-  const listing = await env.DOCUMENTS.list({ limit: 1 });
-  return { ok: true, objects_found: listing.objects.length };
-}
-
-async function checkD1(env) {
-  // D1 blocks sqlite_version(), so probe with a plain query plus a look at the
-  // schema — which also tells us whether the tables have been created yet.
-  const probe = await env.DB.prepare("SELECT 1 AS ok").first();
-  const tables = await env.DB.prepare(
-    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
-  ).all();
-  return {
-    ok: probe.ok === 1,
-    tables: tables.results.map((row) => row.name),
-  };
-}
-
-async function checkVectorize(env) {
-  const info = await env.VECTORIZE.describe();
-  return {
-    ok: true,
-    dimensions: info.dimensions,
-    metric: info.metric,
-    vectors_stored: info.vectorCount ?? 0,
-  };
-}
-
-async function checkAI(env) {
-  const result = await env.AI.run(env.EMBEDDING_MODEL, {
-    text: ["International Seabed Authority"],
-  });
-  const dimensions = result.data?.[0]?.length ?? 0;
-  return { ok: true, model: env.EMBEDDING_MODEL, dimensions };
-}
-
-const CHECKS = {
-  r2: checkR2,
-  d1: checkD1,
-  vectorize: checkVectorize,
-  workers_ai: checkAI,
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
 };
+
+const TOP_K = 24;          // candidates from each search before merging
+const CONTEXT = 8;         // passages actually shown to the model
+const RRF_K = 60;          // Reciprocal Rank Fusion constant
+
+const SYSTEM_PROMPT = `You answer questions about International Seabed Authority documents.
+
+Rules:
+- Answer ONLY from the passages provided. They are the Authority's official session documents.
+- Cite the document code in brackets after each claim, e.g. [ISBA/27/C/4].
+- If the passages do not contain the answer, say so plainly. Do not draw on outside knowledge.
+- Be concise and factual. Quote exact figures and dates where they appear.
+- British English.`;
+
+// ---------------------------------------------------------------- helpers
+
+async function embed(env, question) {
+  const result = await env.AI.run(env.EMBEDDING_MODEL, { text: [question] });
+  return result.data[0];
+}
+
+async function semanticSearch(env, vector) {
+  const found = await env.VECTORIZE.query(vector, {
+    topK: TOP_K,
+    returnMetadata: "all",
+  });
+  return (found.matches || []).map((m) => m.id);
+}
+
+async function keywordSearch(env, question) {
+  // FTS5 needs a bare term list; punctuation in a document code would be read
+  // as query syntax.
+  const terms = question
+    .replace(/[^\p{L}\p{N}\s/]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2)
+    .slice(0, 12)
+    .map((w) => `"${w}"`)
+    .join(" OR ");
+  if (!terms) return [];
+
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ?
+       ORDER BY rank LIMIT ?`,
+    ).bind(terms, TOP_K).all();
+    return results.map((r) => r.chunk_id);
+  } catch {
+    return [];               // a malformed query must not break the answer
+  }
+}
+
+/** Reciprocal Rank Fusion: rank position matters, raw scores do not. */
+function fuse(...lists) {
+  const scores = new Map();
+  for (const list of lists) {
+    list.forEach((id, index) => {
+      scores.set(id, (scores.get(id) || 0) + 1 / (RRF_K + index + 1));
+    });
+  }
+  return [...scores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([id]) => id);
+}
+
+async function loadPassages(env, ids) {
+  if (!ids.length) return [];
+  const placeholders = ids.map(() => "?").join(",");
+  const { results } = await env.DB.prepare(
+    `SELECT chunk_id, label, code, page, text, pubdate, language
+     FROM chunks WHERE chunk_id IN (${placeholders})`,
+  ).bind(...ids).all();
+
+  // Preserve the fused ranking, which the SQL IN clause does not.
+  const byId = new Map(results.map((r) => [r.chunk_id, r]));
+  return ids.map((id) => byId.get(id)).filter(Boolean);
+}
+
+async function answer(env, question, passages) {
+  const context = passages
+    .map((p, i) => `[${i + 1}] ${p.code || p.label} (page ${p.page})\n${p.text}`)
+    .join("\n\n---\n\n");
+
+  const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
+    messages: [
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: `Passages:\n\n${context}\n\n---\n\nQuestion: ${question}` },
+    ],
+    max_tokens: 700,
+    temperature: 0.2,
+  });
+
+  return result.response
+      || result.choices?.[0]?.message?.content
+      || "No answer was produced.";
+}
+
+// ---------------------------------------------------------------- handlers
+
+async function handleAsk(env, question) {
+  const started = Date.now();
+
+  const vector = await embed(env, question);
+  const [semantic, keyword] = await Promise.all([
+    semanticSearch(env, vector),
+    keywordSearch(env, question),
+  ]);
+
+  const ranked = fuse(semantic, keyword).slice(0, CONTEXT);
+  const passages = await loadPassages(env, ranked);
+
+  if (!passages.length) {
+    return {
+      question,
+      answer: "No relevant passages were found in the session documents.",
+      citations: [],
+      searched: { semantic: semantic.length, keyword: keyword.length },
+    };
+  }
+
+  const text = await answer(env, question, passages);
+
+  return {
+    question,
+    answer: text,
+    disclaimer: "Answers are AI-generated and should be verified against the source document.",
+    citations: passages.map((p) => ({
+      document: p.label,
+      code: p.code,
+      page: p.page,
+      date: p.pubdate,
+      language: p.language,
+      excerpt: p.text.slice(0, 320).trim() + "…",
+    })),
+    searched: {
+      semantic: semantic.length,
+      keyword: keyword.length,
+      used: passages.length,
+    },
+    ms: Date.now() - started,
+  };
+}
+
+async function handleHealth(env) {
+  const checks = {};
+  const run = async (name, fn) => {
+    try { checks[name] = { ok: true, ...(await fn()) }; }
+    catch (error) { checks[name] = { ok: false, error: error.message }; }
+  };
+
+  await run("r2", async () => ({ objects: (await env.DOCUMENTS.list({ limit: 1 })).objects.length }));
+  await run("d1", async () => {
+    const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM chunks").first();
+    return { passages: row.n };
+  });
+  await run("vectorize", async () => {
+    const info = await env.VECTORIZE.describe();
+    return { dimensions: info.dimensions, vectors: info.vectorCount };
+  });
+  await run("ai", async () => ({ dimensions: (await embed(env, "test")).length }));
+
+  const healthy = Object.values(checks).every((c) => c.ok);
+  return { healthy, checks };
+}
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (url.pathname !== "/health") {
-      return new Response(
-        "ISA Document Intelligence Platform. Try /health",
-        { headers: { "content-type": "text/plain; charset=utf-8" } },
-      );
+    if (request.method === "OPTIONS") {
+      return new Response(null, { headers: CORS });
     }
 
-    const results = {};
-    let allHealthy = true;
+    const json = (body, status = 200) =>
+      new Response(JSON.stringify(body, null, 2), {
+        status,
+        headers: { "content-type": "application/json; charset=utf-8", ...CORS },
+      });
 
-    for (const [name, check] of Object.entries(CHECKS)) {
-      try {
-        results[name] = await check(env);
-      } catch (error) {
-        allHealthy = false;
-        results[name] = { ok: false, error: error.message };
+    try {
+      if (url.pathname === "/health") {
+        const result = await handleHealth(env);
+        return json(result, result.healthy ? 200 : 503);
       }
+
+      if (url.pathname === "/ask") {
+        let question = url.searchParams.get("q");
+        if (request.method === "POST") {
+          const body = await request.json().catch(() => ({}));
+          question = body.question || body.q || question;
+        }
+        if (!question || question.trim().length < 3) {
+          return json({ error: "Provide a question, e.g. /ask?q=your question" }, 400);
+        }
+        return json(await handleAsk(env, question.trim()));
+      }
+
+      return json({
+        service: "ISA Document Intelligence",
+        endpoints: ["/health", "/ask?q=your+question"],
+        scope: "ISA session documents",
+      });
+    } catch (error) {
+      return json({ error: error.message }, 500);
     }
-
-    // Confirm the label separator survived encoding intact — it must be U+2013.
-    const separator = env.LABEL_SEPARATOR ?? "";
-    results.label_separator = {
-      ok: separator.codePointAt(0) === 0x2013,
-      codepoint: `U+${separator.codePointAt(0)?.toString(16).toUpperCase()}`,
-      example: `ISBA/27/C/4 ${separator} Title of Document`,
-    };
-    if (!results.label_separator.ok) allHealthy = false;
-
-    return new Response(
-      JSON.stringify({ healthy: allHealthy, checks: results }, null, 2),
-      {
-        status: allHealthy ? 200 : 503,
-        headers: { "content-type": "application/json; charset=utf-8" },
-      },
-    );
   },
 };
