@@ -128,6 +128,36 @@ TOPICS = [
         r"scale of assessment", r"audit", r"secretary-general.{0,20}bulletin",
         r"administrative instruction", r"terms of reference",
     ], 2),
+
+    # --- categories found by reading the Unsorted pile ---------------------
+    # These dominated it: 1,354 letters, 877 notes verbales, 1,496 documents
+    # about membership and elections, 272 nominations. No rule existed for any
+    # of them, which is why 40% fell through.
+
+    ("Membership-and-Elections", [
+        r"election (of|to fill)", r"credentials", r"membership of the",
+        r"provisional membership", r"vacancy on the", r"list of candidates",
+        r"members? in arrears", r"voting rights", r"nomination.{0,30}(candidate|member)",
+        r"composition of the",
+    ], 1),
+
+    ("Correspondence", [
+        r"note verbale", r"letter dated", r"addressed to the (secretary|president)",
+        r"has the honour to (transmit|inform|refer)", r"presents? (his|its) compliments",
+        r"communication (from|dated)",
+    ], 1),
+
+    ("Legal-and-Governing-Texts", [
+        r"decision of the (council|assembly)", r"draft decision",
+        r"resolution (of|adopted)", r"^decision relating to",
+    ], 1),
+
+    ("Internal-and-Administrative", [
+        r"nomination (form|and recommendation)", r"application form",
+        r"vacancy announcement", r"call for (applications|proposals|interest)",
+        r"programme of work", r"provisional agenda", r"^agenda\b",
+        r"journal of the", r"information note", r"side event",
+    ], 1),
 ]
 
 COMPILED = [(folder, [re.compile(p, re.I) for p in pats], threshold)
