@@ -99,7 +99,7 @@ def main() -> None:
 
     rows = connection.execute("""
         SELECT cl.row_key, cl.title, cl.canonical_code, cl.folder, cl.display_label,
-               p.text
+               p.text, cl.publication_date
         FROM classified cl
         JOIN downloads d ON d.row_key = cl.row_key
         JOIN pages p     ON p.sha256 = d.sha256 AND p.page_no = 1
@@ -137,13 +137,57 @@ def main() -> None:
                 code += f"/{kind.title()}.{int(value)}"
         return code, body
 
+    # Sibling lookup: a document whose code omits the session can borrow it from
+    # an already-placed version of the SAME document. ISBA/A/4 is the English
+    # version of ISBA/1/A/4; its French and Spanish counterparts are named
+    # isba-1a-4 and were placed from the filename, but the English one says only
+    # "Opening of the session" with no ordinal, so text parsing finds nothing.
+    siblings: dict[tuple[str, int], set[int]] = {}
+    for code, in connection.execute(
+        "SELECT DISTINCT canonical_code FROM classified WHERE canonical_code IS NOT NULL"
+    ):
+        m = re.match(r"^ISBA/(\d{1,2})/(A|C|LTC|FC)/(\d+)$", code or "", re.I)
+        if m:
+            siblings.setdefault((m.group(2).upper(), int(m.group(3))), set()).add(int(m.group(1)))
+
+    def session_from_sibling(filename: str) -> int | None:
+        """Only trust it when exactly one session uses that body and number."""
+        m = re.match(r"^isba[-_ ]?(a|c|ltc|fc)[-_ ]?(\d+)$",
+                     (filename or "").strip(), re.IGNORECASE)
+        if not m:
+            return None
+        candidates = siblings.get((m.group(1).upper(), int(m.group(2))), set())
+        return next(iter(candidates)) if len(candidates) == 1 else None
+
+    # ISA omitted the session number only in its earliest documents, before the
+    # numbering convention settled: ISBA/A/4 IS ISBA/1/A/4. All 62 such documents
+    # fall in 1994-1996, and the Authority's first two sessions map cleanly onto
+    # those years — corroborated by isba_c_12_rop_of_council, whose own text says
+    # "second session" and which is dated 1996.
+    EARLY_SESSION_BY_YEAR = {"1994": 1, "1995": 1, "1996": 2, "1997": 3}
+    SESSIONLESS_CODE = re.compile(r"^isba[-_ ]?(a|c|ltc|fc)[-_ ]", re.IGNORECASE)
+
+    def session_from_year(filename: str, published: str | None) -> int | None:
+        if not SESSIONLESS_CODE.match((filename or "").strip()):
+            return None
+        return EARLY_SESSION_BY_YEAR.get((published or "")[:4])
+
     updates = []
     moved = 0
+    from_sibling = 0
     found = Counter()
     examples = []
 
-    for row_key, title, code, folder, label, text in rows:
+    for row_key, title, code, folder, label, text, published in rows:
         session = parse_session(text)
+        if not session:
+            session = session_from_sibling(title)
+            if session:
+                from_sibling += 1
+        if not session:
+            session = session_from_year(title, published)
+            if session:
+                from_sibling += 1
         if not session:
             continue
         found[session] += 1
@@ -179,6 +223,7 @@ def main() -> None:
     print(f"Documents with no session: {len(rows):,}")
     print(f"  session found in the text        {len(updates):,} "
           f"({100*len(updates)/max(len(rows),1):.0f}%)")
+    print(f"  of those, from a placed sibling  {from_sibling:,}")
     print(f"  of those, movable into Sessions/ {moved:,}")
 
     print("\n  sessions recovered, most common first:")
