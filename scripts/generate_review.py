@@ -157,7 +157,8 @@ def document_order(doc: dict):
         return (1, 0, "", 0, 0, doc["t"].lower())
 
     session, body, subtype, number, revtype, revnum = match.groups()
-    subtype_rank = {"": 0, "L": 1, "CRP": 2, "INF": 3, "WP": 4}.get(subtype or "", 5)
+    # Luca's ordering: CRP, then L., then INF, then the plain series.
+    subtype_rank = {"CRP": 0, "L": 1, "INF": 2, "WP": 3, "": 4}.get(subtype or "", 5)
     return (0, int(session), f"{subtype_rank}", int(number),
             int(revnum or 0), doc["t"].lower())
 
@@ -223,6 +224,12 @@ OUT.write_text("""<!doctype html>
             border-radius:7px;cursor:pointer;background:Canvas;color:CanvasText}
  button.act:hover{background:var(--soft)}
  .crumb .note{margin-left:10px}
+ .del{font-size:12px;padding:2px 8px;border:1px solid var(--line);border-radius:20px;
+      cursor:pointer;opacity:.45;background:none;color:inherit;line-height:1.2}
+ .del:hover{opacity:1;border-color:rgba(200,70,70,.7);color:rgb(200,70,70)}
+ .del.on{opacity:1;border-color:rgba(200,70,70,.85);background:rgba(200,70,70,.18);
+         color:rgb(200,70,70)}
+ .doc.dead .dt,.doc.dead .vers{opacity:.4;text-decoration:line-through}
 </style></head><body>
 
 <header>
@@ -337,13 +344,17 @@ function drawList() {
           : `<span class="v miss">${name}</span>`;
       }).join('');
       const meta = [d.d, d.s].filter(Boolean).join(' · ');
-      const dup = d.h ? ` · ${d.h} duplicate${d.h>1?'s':''} hidden` : '';
       const key = 'doc:' + (d.c || d.t).slice(0, 90);
       const note = notes[key];
-      return `<div class="doc">
-        <div class="dt">${escapeHtml(d.t)}</div>
-        <div class="dmeta"><span>${meta}</span><span>${d.v.length} language${d.v.length>1?'s':''}${dup}</span>
-          <button class="note ${note ? 'has' : ''}" data-k="${key}">${note ? 'note ✎' : 'note'}</button></div>
+      const dead = notes['del:' + (d.c || d.t).slice(0, 90)];
+      // "Decision" leads many ISA titles; bolding it makes the decisions
+      // scannable in a long list.
+      const title = escapeHtml(d.t).replace(/^(Draft [Dd]ecision|[Dd]ecision)\b/, '<b>$1</b>');
+      return `<div class="doc ${dead ? 'dead' : ''}">
+        <div class="dt">${title}</div>
+        <div class="dmeta"><span>${meta}</span><span>${d.v.length} language${d.v.length>1?'s':''}</span>
+          <button class="note ${note ? 'has' : ''}" data-k="${key}">${note ? 'note ✎' : 'note'}</button>
+          <button class="del ${dead ? 'on' : ''}" data-d="${key}" title="${dead ? 'Keep this document' : 'Mark for removal from the corpus'}">${dead ? 'marked ×' : '×'}</button></div>
         <div class="vers">${versions}</div>
         ${note ? `<div class="dmeta"><em>${escapeHtml(note)}</em></div>` : ''}
       </div>`;
@@ -354,6 +365,16 @@ function drawList() {
 
   const button = document.getElementById('more');
   if (button) button.onclick = () => { shown += PAGE; drawList(); };
+
+  // Mark for removal — toggles, so it is always reversible.
+  list.querySelectorAll('.del').forEach(b => {
+    b.onclick = () => {
+      const key = 'del:' + b.dataset.d.slice(4);
+      if (notes[key]) delete notes[key]; else notes[key] = 'remove from corpus';
+      localStorage.setItem('isaNotes', JSON.stringify(notes));
+      drawList(); updateCount();
+    };
+  });
 
   // Notes: click opens an inline box, blur or Enter saves.
   list.querySelectorAll('.note').forEach(b => {
@@ -387,10 +408,12 @@ document.getElementById('export').onclick = () => {
   const entries = Object.entries(notes);
   if (!entries.length) { alert('No notes yet. Click "note" on a document or folder.'); return; }
   const lines = ['ISA classification feedback', new Date().toISOString().slice(0,10), ''];
+  const label = {folder: 'FOLDER', doc: 'DOCUMENT', del: 'REMOVE'};
   for (const [k, v] of entries.sort()) {
     const [kind, ...rest] = k.split(':');
-    lines.push(`${kind === 'folder' ? 'FOLDER' : 'DOCUMENT'}: ${rest.join(':')}`);
-    lines.push(`  ${v}`, '');
+    lines.push(`${label[kind] || kind.toUpperCase()}: ${rest.join(':')}`);
+    if (kind !== 'del') lines.push(`  ${v}`);
+    lines.push('');
   }
   const blob = new Blob([lines.join('\\n')], {type: 'text/plain'});
   const a = document.createElement('a');

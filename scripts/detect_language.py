@@ -142,6 +142,37 @@ def main() -> None:
             "UPDATE classified SET language = ?, language_conf = ? WHERE row_key = ?",
             updates)
         connection.commit()
+
+        # Fill remaining gaps by elimination. ISA issues documents in all six UN
+        # languages, so where five are known within one document and exactly one
+        # file is unlabelled, the sixth is determined. Arabic is the usual
+        # casualty: its script frequently fails to extract from older PDFs.
+        by_elimination = []
+        for code, in connection.execute("""
+            SELECT canonical_code FROM classified
+            WHERE canonical_code IS NOT NULL GROUP BY canonical_code
+            HAVING SUM(language IS NULL) = 1 AND COUNT(DISTINCT language) = 5
+        """):
+            known = {row[0] for row in connection.execute(
+                "SELECT DISTINCT language FROM classified "
+                "WHERE canonical_code = ? AND language IS NOT NULL", (code,))}
+            missing = {"en", "fr", "es", "ru", "ar", "ch"} - known
+            if len(missing) != 1:
+                continue
+            language = missing.pop()
+            for row_key, in connection.execute(
+                "SELECT row_key FROM classified WHERE canonical_code = ? AND language IS NULL",
+                (code,)
+            ):
+                by_elimination.append((language, 0.85, row_key))
+
+        if by_elimination:
+            connection.executemany(
+                "UPDATE classified SET language = ?, language_conf = ? WHERE row_key = ?",
+                by_elimination)
+            connection.commit()
+            print(f"  plus {len(by_elimination):,} filled by elimination "
+                  f"within complete six-language documents")
         remaining = connection.execute(
             "SELECT COUNT(*) FROM classified WHERE language IS NULL AND folder != '_Excluded'"
         ).fetchone()[0]
