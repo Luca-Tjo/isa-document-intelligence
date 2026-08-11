@@ -268,6 +268,47 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
 
 ---
 
+## Draft-Regulations needs restructuring — next job
+
+Luca reviewed it on 2026-08-11 and could not follow the order or the logic. Five
+distinct problems, in priority order.
+
+**1. `DR-2` means nothing to a reader.** It is the second regulation of the draft
+exploitation regulations, but the number alone conveys no subject. ISA's own
+`draft_regulation` taxonomy is no better — it just says "Draft regulation 2".
+
+The subjects ARE in the corpus: **ISBA/25/C/WP.1** is the draft regulations text,
+and each regulation carries a heading such as "Regulation 2 — Scope of
+application". Its full text is already extracted, so parse the headings out and
+name folders properly:
+
+    Draft-Regulations/Regulation-02-Scope-of-application/
+
+Check ISBA/25/C/WP.1, and the later revisions, for the most current wording.
+
+**2. No time dimension.** Submissions span several years and sessions with no way
+to see when. Luca asked for a year hierarchy. Options: `DR-2/2023/`, or keep the
+folder flat and sort by date within it. The second is probably better — a
+regulation's discussion reads as one thread, and splitting by year would scatter
+it.
+
+**3. 348 files sit loose at the top of `Draft-Regulations/`** because their
+filename carried no DR number. They should go to `Draft-Regulations/General/`
+rather than floating above the numbered folders.
+
+**4. Labels are inconsistent within a folder.** Some read
+"DR-2 – Micronesia – Template for Submission…", others just "Application for
+textual proposals during the 30th session". The prefix is only added when the AI
+title is generic, so distinctive titles keep their own shape and the folder reads
+as a jumble. Give every document in a DR folder the same shape.
+
+**5. Submitter names are mangled** — "Ger" for Germany, "Iucn Intervention On"
+for IUCN. ISA's API gave us **46 official submitter names** in the `dr_submitter`
+taxonomy, already harvested into `cms_terms`. Match extracted names against that
+list instead of taking whatever sits beside the DR number in the filename.
+
+---
+
 ## Standing instruction from Luca
 
 **Do not treat any subset of documents as negligible.** Small percentages have
