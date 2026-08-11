@@ -268,6 +268,43 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
 
 ---
 
+## How ISA organises its OWN site — align to this
+
+Harvested from their API. Their post types are their top-level categories and
+their taxonomies show how they subdivide. Worth matching rather than inventing
+our own vocabulary.
+
+| ISA post type | Count | Ours |
+|---|---|---|
+| `documents` | 1,800 | Sessions ✓ |
+| `statements_speeches` | 230 | inside Submissions |
+| `isa_dr_document` | 141 | Mining-Code ✓ |
+| `publications` | 129 | Technical-Studies ✓ |
+| `stakeholder_response` | 95 | Submissions ✓ |
+| **`maps`** | **42** | **no Maps folder — add one** |
+| `contractor` | 32 | Contractor-Submissions ✓ |
+| `briefing_papers` | 30 | scattered |
+| `mining_code` | 18 | Mining-Code ✓ |
+| `brochures` | 14 | scattered |
+
+Three things their taxonomies settle:
+
+- **`contractor-category` is Polymetallic Nodules / Polymetallic Sulphides /
+  Cobalt-Rich Ferromanganese** — exactly the mineral split Luca asked for, so our
+  choice matches ISA's own scheme rather than being an invention.
+- **ISA organises statements and workshops BY YEAR** (`statements_speeches_year`,
+  25 terms; `workshop_year`, 17 terms). That is their answer to the time
+  hierarchy question — use years, not sessions, for those two.
+- **`publications_category` subdivides publications** into Technical Studies,
+  Workshop Reports, Selected Decisions, Discussion Papers, Special Publications,
+  General. "Selected Decisions" explains the "Selection of Decisions and
+  Documents of the Nth Session" files — ISA treats them as a publication, not a
+  session document.
+
+Still to align: add `Maps/` (with ISA's `map_category`: Exploration Area,
+Reserved Area, and mineral/region combinations), and subdivide
+Technical-Studies-and-Publications using `publications_category`.
+
 ## FULL RESTRUCTURE REQUESTED — read this before touching folders
 
 2026-08-11. Luca: "other than the sessions it is a mess and extremely hard to

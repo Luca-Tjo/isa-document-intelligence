@@ -174,6 +174,59 @@ SUBMISSION_SIGNALS = re.compile(
     re.IGNORECASE)
 
 
+# --------------------------------------------------------------------------
+# Who submitted it
+#
+# Interventions and written submissions are the same act, so they share a
+# folder, subfoldered by stakeholder and then by session:
+#
+#     Member-and-Stakeholder-Submissions/Germany/Session-27/
+#
+# Names come from ISA's own dr_submitter taxonomy where possible — 46 official
+# spellings — rather than from whatever sits beside a DR number in a filename,
+# which produced "Ger" and "Iucn Intervention On".
+# --------------------------------------------------------------------------
+
+ALIASES = {
+    "ger": "Germany", "deu": "Germany", "uk": "United Kingdom",
+    "gbr": "United Kingdom", "usa": "United States", "us": "United States",
+    "nl": "Netherlands", "rok": "Republic of Korea", "kor": "Republic of Korea",
+    "fsm": "Micronesia", "dscc": "Deep Sea Conservation Coalition",
+    "dosi": "Deep-Ocean Stewardship Initiative", "pew": "Pew Charitable Trusts",
+    "iucn": "IUCN", "wwf": "WWF", "acops": "ACOPS",
+    "nori": "Nauru Ocean Resources", "gsr": "Global Sea Mineral Resources",
+    "bgr": "BGR (Germany)", "ifremer": "Ifremer (France)",
+    "comra": "COMRA (China)", "isba": None, "isa": None, "statement": None,
+}
+
+STOP = {"statement", "intervention", "draft", "final", "clean", "rev", "text",
+        "annex", "item", "part", "session", "council", "assembly", "note"}
+
+
+def build_stakeholder_index(connection) -> list[str]:
+    """ISA's official submitter names, longest first so specific ones win."""
+    names = [row[0] for row in connection.execute(
+        "SELECT name FROM cms_terms WHERE taxonomy = 'dr_submitter'") if row[0]]
+    return sorted(set(names), key=len, reverse=True)
+
+
+def find_stakeholder(text: str, filename: str, official: list[str]) -> str | None:
+    haystack = f"{filename} {text[:1500]}"
+    for name in official:
+        if len(name) > 3 and re.search(rf"\b{re.escape(name)}\b", haystack, re.I):
+            return name
+
+    match = re.match(r"^([A-Za-z][A-Za-z\-_ ]{1,28}?)[-_ .]", (filename or "").strip())
+    if not match:
+        return None
+    token = match.group(1).strip().lower().replace("_", " ")
+    if token in ALIASES:
+        return ALIASES[token]
+    if token in STOP or len(token) < 3:
+        return None
+    return token.title()
+
+
 def score(text: str, patterns: list[re.Pattern]) -> int:
     return sum(1 for p in patterns if p.search(text))
 
@@ -187,15 +240,34 @@ def find(text: str, table) -> str | None:
     return best
 
 
-def classify(text: str, title: str, submitter: str | None) -> tuple[str, bool]:
+INTERVENTION = re.compile(
+    r"intervention|general statement|oral statement|statement (by|on behalf of)",
+    re.IGNORECASE)
+
+
+def classify(text: str, title: str, submitter: str | None,
+             session: int | None = None, official: list[str] | None = None,
+             filename: str = "") -> tuple[str, bool]:
     """Return (folder, chatbot_eligible)."""
     head = (text or "")[:READ_CHARS]
     combined = f"{title}\n{head}"
 
-    # A submission carries a named author and submission language. Those are
-    # browse-only: one delegation's proposal is not the Authority's position.
-    if submitter or len(SUBMISSION_SIGNALS.findall(combined[:2500])) >= 2:
-        return "Member-and-Stakeholder-Submissions", False
+    # A submission carries a named author and submission language. Interventions
+    # belong here too — spoken or written, it is the same act by the same actor.
+    # Browse-only: one delegation's proposal is not the Authority's position.
+    is_submission = (
+        submitter
+        or len(SUBMISSION_SIGNALS.findall(combined[:2500])) >= 2
+        or INTERVENTION.search(f"{title} {filename}")
+    )
+    if is_submission:
+        folder = "Member-and-Stakeholder-Submissions"
+        who = submitter or find_stakeholder(head, filename or title, official or [])
+        if who:
+            folder += "/" + re.sub(r"[^\w\- ]", "", who).strip().replace(" ", "-")
+            if session:
+                folder += f"/Session-{session}"
+        return folder, False
 
     for folder, patterns, threshold in COMPILED:
         if score(combined, patterns) >= threshold:
@@ -217,8 +289,11 @@ def main() -> None:
 
     connection = sqlite3.connect(DB)
 
+    official = build_stakeholder_index(connection)
+
     rows = connection.execute("""
         SELECT cl.row_key, cl.title, cl.human_title, cl.folder, cl.submitter,
+               cl.session,
                (SELECT group_concat(p.text, ' ')
                 FROM pages p JOIN downloads d ON d.sha256 = p.sha256
                 WHERE d.row_key = cl.row_key AND p.page_no <= 3) AS text
@@ -230,8 +305,9 @@ def main() -> None:
     landed = Counter()
     ineligible = 0
 
-    for row_key, filename, title, old_folder, submitter, text in rows:
-        folder, eligible = classify(text or "", title or filename or "", submitter)
+    for row_key, filename, title, old_folder, submitter, session, text in rows:
+        folder, eligible = classify(text or "", title or filename or "", submitter,
+                                    session, official, filename or "")
         landed[folder] += 1
         if not eligible:
             ineligible += 1
