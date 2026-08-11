@@ -302,6 +302,43 @@ chatbot retrieval, or at least ranked below. This is a `chatbot_eligible` flag o
 `classified`, applied as a Vectorize metadata filter at query time. No
 re-embedding needed.
 
+**DECIDED 2026-08-11 — Option B. Build this:**
+
+```
+Sessions/                                 ~14,000  (works today, leave alone)
+Member-and-Stakeholder-Submissions/       by country / organisation
+Protection-of-the-Marine-Environment/
+    REMPs/{region}/                       a subfolder per region even when small
+    Environmental-Impact-Assessments/
+    Environmental-Thresholds/
+Mining-Code-and-Regulations/
+Contractor-Submissions/{mineral}/         BY MINERAL TYPE, not per contractor
+Workshops/{workshop}/
+Capacity-Development-and-Training/
+Marine-Scientific-Research/
+Technical-Studies-and-Publications/
+Legal-and-Governing-Texts/
+Internal-and-Administrative/
+```
+
+Eleven top level. `Member-and-Stakeholder-Submissions/` deliberately separates
+comments, statements and proposals from authoritative texts — which makes the
+chatbot split structural rather than a hidden flag. Everything in that folder is
+browse-only; everything outside it is chatbot-eligible.
+
+Luca's answers to the two open questions:
+
+- **REMP regions get their own subfolders even when small.** Extract the region
+  from document content: Clarion-Clipperton Zone, Mid-Atlantic Ridge, Northwest
+  Pacific, Indian Ocean.
+- **Contractors group by MINERAL TYPE**, not one folder per contractor:
+  polymetallic nodules, polymetallic sulphides, cobalt-rich ferromanganese
+  crusts. Avoids ~20 folders holding one document each.
+
+Grouping must be driven by reading document CONTENT. The current subject folders
+were built from filename and title patterns, which is why they are a mess. The
+full text of every document is already extracted and in `pages`.
+
 **Feedback from the second review round, still to action:**
 
 - DELETE the `Decisions` folder and `Session-Documents-Undated`
