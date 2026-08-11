@@ -243,10 +243,28 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
    canonical code and another by filename. Fix: group by canonical code where one
    exists, and collapse files sharing a SHA-256. Note `2606740E` and `2607488E`
    are genuinely different issues of the same document — do not merge those.
-9. **Completeness has not been verified against isa.org.jm.** Nothing yet confirms
-   the corpus holds everything ISA publishes. Absent metadata usually means our
-   pipeline could not read a document, not that ISA lacks it — the scanned-English
-   case proves the point. A completeness audit against the website is required.
+9. ~~Completeness has not been verified against isa.org.jm.~~ **Verified
+   2026-08-07.** Every code in ISA's own `documents` catalogue was compared
+   against ours:
+
+   | | |
+   |---|---|
+   | Codes ISA catalogues | 1,488 |
+   | Codes we hold | 1,637 |
+   | Missing, predating our CSV cutoff | **2** |
+
+   The two — `ISBA/16/LTC/7` and `ISBA/26/LTC/7` — have no file attached on ISA's
+   own pages, so they are absent from ISA's site rather than from our copy. A
+   further 29 postdate the CSV and are the cron job's responsibility.
+
+   We hold *more* codes than ISA catalogues because filenames yield codes for
+   documents the catalogue never listed.
+
+   The audit found a real bug: ISA punctuates joint documents inconsistently
+   (`ISBA/12/A/7- ISBA/12/C/9`, no space before the hyphen), and splitting titles
+   on `" - "` dropped the second code. Seven documents looked absent when all six
+   of their language versions were present. Codes are now found by scanning the
+   whole title, recovering 525 secondary codes.
 
 ---
 

@@ -625,9 +625,24 @@ def load_catalogue_identities(connection: sqlite3.Connection) -> dict:
         excerpt = html.unescape(excerpt or "").strip()
 
         if post_type == "documents":
-            codes = [format_code(c) for c in
-                     (parse_code(part) for part in re.split(r"[–—]|\s-\s", title))
-                     if c]
+            # Find every code in the title rather than splitting on a separator.
+            # ISA punctuates joint documents inconsistently — "ISBA/12/A/7-
+            # ISBA/12/C/9" has no space before the hyphen — so splitting dropped
+            # the second code and ISBA/12/C/9 looked absent from the corpus when
+            # all six of its language versions were present.
+            seen_codes = []
+            for match in CODE_PATTERN.finditer(title):
+                body = match.group(2).upper()
+                parts = {
+                    "session": int(match.group(1)),
+                    "body": "FC" if body == "F" else body,
+                    "subtype": (match.group(3) or "").upper(),
+                    "number": int(match.group(4)),
+                }
+                rendered = format_code(parts)
+                if rendered not in seen_codes:
+                    seen_codes.append(rendered)
+            codes = seen_codes
             human = excerpt
         else:
             codes = []
