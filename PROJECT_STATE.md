@@ -331,6 +331,24 @@ Contractor-Submissions/                    + subfolder per contractor
 Constraints: **not too many top-level folders**, and grouping must come from
 reading document CONTENT, not filename patterns. Present options before building.
 
+**DECIDED 2026-08-11 — the chatbot reads Sessions/ ONLY.**
+
+Luca, after reviewing the submission folders: "for the chatbot for now only use
+the documents which are in the sessions as inputs."
+
+    chatbot inputs   14,134 files   123,365 passages (66%)
+    browse-only      10,324 files
+
+`chatbot_eligible` is set accordingly on `classified`. Everything outside
+`Sessions/` remains fully browsable and downloadable; it simply cannot be quoted
+back as an answer.
+
+This is a good boundary regardless of the tidying still outstanding: session
+documents are ISA's official record, so an answer drawn from them carries the
+Authority's own words rather than one delegation's proposal. Revisit once the
+submission folders are settled — some material outside Sessions (technical
+studies, REMPs, the Mining Code) is authoritative and worth including later.
+
 **Two-tier corpus for the chatbot.** Luca: "only certain documents should be used
 as input, not all the random submissions." Authoritative material (decisions,
 regulations, standards, technical studies, REMPs) should answer questions;
