@@ -247,7 +247,7 @@ INTERVENTION = re.compile(
 
 def classify(text: str, title: str, submitter: str | None,
              session: int | None = None, official: list[str] | None = None,
-             filename: str = "") -> tuple[str, bool]:
+             filename: str = "", published: str | None = None) -> tuple[str, bool]:
     """Return (folder, chatbot_eligible)."""
     head = (text or "")[:READ_CHARS]
     combined = f"{title}\n{head}"
@@ -260,6 +260,16 @@ def classify(text: str, title: str, submitter: str | None,
         or len(SUBMISSION_SIGNALS.findall(combined[:2500])) >= 2
         or INTERVENTION.search(f"{title} {filename}")
     )
+    # Observer-status applications are their own thing: organisations asking to
+    # attend, not stakeholders commenting on policy. ISA processes them per
+    # session, so they group by YEAR — matching how ISA dates the rest of its
+    # non-session material.
+    if re.search(r"observer status|application.{0,40}observer|"
+                 r"request.{0,30}observer status", combined[:2500], re.I):
+        year = (published or "")[:4]
+        return (f"Observer-Applications/{year}" if year.isdigit()
+                else "Observer-Applications"), True
+
     if is_submission:
         folder = "Member-and-Stakeholder-Submissions"
         who = submitter or find_stakeholder(head, filename or title, official or [])
@@ -293,7 +303,7 @@ def main() -> None:
 
     rows = connection.execute("""
         SELECT cl.row_key, cl.title, cl.human_title, cl.folder, cl.submitter,
-               cl.session,
+               cl.session, cl.publication_date,
                (SELECT group_concat(p.text, ' ')
                 FROM pages p JOIN downloads d ON d.sha256 = p.sha256
                 WHERE d.row_key = cl.row_key AND p.page_no <= 3) AS text
@@ -305,9 +315,10 @@ def main() -> None:
     landed = Counter()
     ineligible = 0
 
-    for row_key, filename, title, old_folder, submitter, session, text in rows:
+    for (row_key, filename, title, old_folder, submitter, session,
+         published, text) in rows:
         folder, eligible = classify(text or "", title or filename or "", submitter,
-                                    session, official, filename or "")
+                                    session, official, filename or "", published)
         landed[folder] += 1
         if not eligible:
             ineligible += 1
