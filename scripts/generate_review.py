@@ -210,12 +210,29 @@ OUT.write_text("""<!doctype html>
  a.v.miss{opacity:.4;pointer-events:none}
  .empty{opacity:.55;padding:24px 2px}
  .more{opacity:.6;font-size:13px;padding:12px 2px}
+ /* feedback */
+ .note{margin-left:auto;font-size:11px;padding:2px 9px;border:1px solid var(--line);
+       border-radius:20px;cursor:pointer;opacity:.6;background:none;color:inherit}
+ .note:hover{opacity:1;border-color:rgba(90,140,220,.6)}
+ .note.has{opacity:1;border-color:rgba(220,160,60,.8);background:rgba(220,160,60,.16)}
+ .notebox{width:100%;margin-top:6px;padding:6px 9px;font:13px inherit;border-radius:6px;
+          border:1px solid rgba(90,140,220,.5);background:Canvas;color:CanvasText}
+ .fbbar{display:flex;gap:8px;align-items:center;margin-left:auto}
+ .fbcount{font-size:12px;opacity:.7}
+ button.act{font:13px inherit;padding:6px 12px;border:1px solid var(--line);
+            border-radius:7px;cursor:pointer;background:Canvas;color:CanvasText}
+ button.act:hover{background:var(--soft)}
+ .crumb .note{margin-left:10px}
 </style></head><body>
 
 <header>
   <h1>ISA documents</h1>
   <span class="stat" id="stat"></span>
   <input id="q" placeholder="Search title, code or filename…  (ISBA/27/C, REMP, Nauru)" autocomplete="off">
+  <span class="fbbar">
+    <span class="fbcount" id="fbcount"></span>
+    <button class="act" id="export">Export feedback</button>
+  </span>
 </header>
 
 <main>
@@ -228,6 +245,10 @@ OUT.write_text("""<!doctype html>
 const DATA = JSON.parse(document.getElementById('data').textContent);
 const DOCS = DATA.docs, COUNTS = DATA.counts, LANGS = DATA.langs;
 const PAGE = 300;
+
+// Feedback lives in the browser's local storage, so notes survive closing the
+// page and are not lost when the review is regenerated.
+const notes = JSON.parse(localStorage.getItem('isaNotes') || '{}');
 
 document.getElementById('stat').textContent =
   DOCS.length.toLocaleString() + ' documents · ' +
@@ -303,8 +324,11 @@ function drawList() {
     return;
   }
 
+  const folderNote = notes['folder:' + selected];
   list.innerHTML =
-    `<div class="crumb">${selected} — ${found.length.toLocaleString()} documents</div>` +
+    `<div class="crumb">${selected} — ${found.length.toLocaleString()} documents` +
+    `<button class="note ${folderNote ? 'has' : ''}" data-k="folder:${selected}">` +
+    `${folderNote ? 'note ✎' : 'note on this folder'}</button></div>` +
     slice.map(d => {
       const versions = d.v.map(v => {
         const name = LANGS[v.l] || (v.l === '?' ? v.x.toUpperCase() : v.l);
@@ -314,10 +338,14 @@ function drawList() {
       }).join('');
       const meta = [d.d, d.s].filter(Boolean).join(' · ');
       const dup = d.h ? ` · ${d.h} duplicate${d.h>1?'s':''} hidden` : '';
+      const key = 'doc:' + (d.c || d.t).slice(0, 90);
+      const note = notes[key];
       return `<div class="doc">
         <div class="dt">${escapeHtml(d.t)}</div>
-        <div class="dmeta"><span>${meta}</span><span>${d.v.length} language${d.v.length>1?'s':''}${dup}</span></div>
+        <div class="dmeta"><span>${meta}</span><span>${d.v.length} language${d.v.length>1?'s':''}${dup}</span>
+          <button class="note ${note ? 'has' : ''}" data-k="${key}">${note ? 'note ✎' : 'note'}</button></div>
         <div class="vers">${versions}</div>
+        ${note ? `<div class="dmeta"><em>${escapeHtml(note)}</em></div>` : ''}
       </div>`;
     }).join('') +
     (found.length > shown
@@ -326,7 +354,50 @@ function drawList() {
 
   const button = document.getElementById('more');
   if (button) button.onclick = () => { shown += PAGE; drawList(); };
+
+  // Notes: click opens an inline box, blur or Enter saves.
+  list.querySelectorAll('.note').forEach(b => {
+    b.onclick = () => {
+      const key = b.dataset.k;
+      if (b.parentElement.querySelector('.notebox')) return;
+      const box = document.createElement('input');
+      box.className = 'notebox';
+      box.placeholder = 'e.g. put this in Sessions/Session-4/Council — wrong folder';
+      box.value = notes[key] || '';
+      const save = () => {
+        const v = box.value.trim();
+        if (v) notes[key] = v; else delete notes[key];
+        localStorage.setItem('isaNotes', JSON.stringify(notes));
+        drawList(); updateCount();
+      };
+      box.onblur = save;
+      box.onkeydown = e => { if (e.key === 'Enter') box.blur(); if (e.key === 'Escape') drawList(); };
+      b.parentElement.insertAdjacentElement('afterend', box);
+      box.focus();
+    };
+  });
 }
+
+function updateCount() {
+  const n = Object.keys(notes).length;
+  document.getElementById('fbcount').textContent = n ? `${n} note${n>1?'s':''}` : '';
+}
+
+document.getElementById('export').onclick = () => {
+  const entries = Object.entries(notes);
+  if (!entries.length) { alert('No notes yet. Click "note" on a document or folder.'); return; }
+  const lines = ['ISA classification feedback', new Date().toISOString().slice(0,10), ''];
+  for (const [k, v] of entries.sort()) {
+    const [kind, ...rest] = k.split(':');
+    lines.push(`${kind === 'folder' ? 'FOLDER' : 'DOCUMENT'}: ${rest.join(':')}`);
+    lines.push(`  ${v}`, '');
+  }
+  const blob = new Blob([lines.join('\\n')], {type: 'text/plain'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'isa-feedback.txt';
+  a.click();
+};
 
 function escapeHtml(s) {
   return (s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -340,6 +411,7 @@ document.getElementById('q').addEventListener('input', () => {
 
 drawTree();
 drawList();
+updateCount();
 </script>
 </body></html>""".replace("__PAYLOAD__", json.dumps(payload, separators=(",", ":"))),
     encoding="utf-8")
