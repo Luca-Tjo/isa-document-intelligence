@@ -62,6 +62,7 @@
   <span class="fbbar">
     <span class="fbcount" id="fbcount"></span>
     <button class="act" id="export">Export feedback</button>
+    <button class="act" id="clear">Clear all notes</button>
   </span>
 </header>
 
@@ -78,6 +79,15 @@ const PAGE = 300;
 
 // Feedback lives in the browser's local storage, so notes survive closing the
 // page and are not lost when the review is regenerated.
+//
+// NOTES_VERSION clears everything when it changes. Bumped after the first round
+// of feedback was exported and acted on, so the page starts clean rather than
+// re-showing notes that are already dealt with.
+const NOTES_VERSION = '2026-08-11';
+if (localStorage.getItem('isaNotesVersion') !== NOTES_VERSION) {
+  localStorage.removeItem('isaNotes');
+  localStorage.setItem('isaNotesVersion', NOTES_VERSION);
+}
 const notes = JSON.parse(localStorage.getItem('isaNotes') || '{}');
 
 document.getElementById('stat').textContent =
@@ -226,6 +236,16 @@ function updateCount() {
   const n = Object.keys(notes).length;
   document.getElementById('fbcount').textContent = n ? `${n} note${n>1?'s':''}` : '';
 }
+
+document.getElementById('clear').onclick = () => {
+  const n = Object.keys(notes).length;
+  if (!n) { alert('There are no notes to clear.'); return; }
+  // Confirm, because there is no undo and the notes are not stored anywhere else.
+  if (!confirm(`Delete all ${n} note${n>1?'s':''} and removal marks?\n\nThis cannot be undone. Export first if you want to keep them.`)) return;
+  for (const k of Object.keys(notes)) delete notes[k];
+  localStorage.removeItem('isaNotes');
+  drawList(); updateCount();
+};
 
 document.getElementById('export').onclick = () => {
   const entries = Object.entries(notes);
