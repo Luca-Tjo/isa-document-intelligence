@@ -268,6 +268,55 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
 
 ---
 
+## FULL RESTRUCTURE REQUESTED — read this before touching folders
+
+2026-08-11. Luca: "other than the sessions it is a mess and extremely hard to
+navigate." The subject-based folders were built from filename and title patterns
+rather than from what documents actually contain, and it shows.
+
+**Target structure he asked for:**
+
+```
+Sessions/                                  (works today, leave it)
+Workshops/                                 + subfolders per workshop
+Protection-of-the-Marine-Environment/
+    REMPs/                                 + subfolder per region
+    Environmental-Impact-Assessments/
+    Environmental-Thresholds/
+Marine-Scientific-Research/
+Capacity-Development-and-Training/         + subfolders
+Technical-Studies/
+Internal-Documents/
+Legal-Documents/
+Contractor-Submissions/                    + subfolder per contractor
+```
+
+Constraints: **not too many top-level folders**, and grouping must come from
+reading document CONTENT, not filename patterns. Present options before building.
+
+**Two-tier corpus for the chatbot.** Luca: "only certain documents should be used
+as input, not all the random submissions." Authoritative material (decisions,
+regulations, standards, technical studies, REMPs) should answer questions;
+individual country and NGO submissions should be browsable but excluded from
+chatbot retrieval, or at least ranked below. This is a `chatbot_eligible` flag on
+`classified`, applied as a Vectorize metadata filter at query time. No
+re-embedding needed.
+
+**Feedback from the second review round, still to action:**
+
+- DELETE the `Decisions` folder and `Session-Documents-Undated`
+- 11 documents marked REMOVE (mostly draft decisions on marine environment policy
+  and Panel decisions) — see `isa-feedback (1).txt`
+- "Selection of Decisions and Documents of the Nth Session" appears once per
+  language and should consolidate into one entry per session, in a general
+  folder for that session
+- `ISBA_A_2 - CH` is the Chinese version of ISBA/1/A/2 and belongs in Session 1
+- Group comments on Regulations and on Standards and Guidelines **by country**
+- `Draft-Regulations/DR-4-alt` holds three copies of the same document
+- Rules of procedure documents want their own folder
+- Jamaica headquarters agreement belongs in admin/legal
+- Belgium's national legislative framework needs a home
+
 ## Draft-Regulations needs restructuring — next job
 
 Luca reviewed it on 2026-08-11 and could not follow the order or the logic. Five
