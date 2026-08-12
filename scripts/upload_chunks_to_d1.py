@@ -194,7 +194,13 @@ def main() -> None:
     if current:
         batches.append(current)
 
-    for batch in batches:
+    # A work queue, not a for-loop over `batches`. An oversized batch is split
+    # and the halves pushed back on; mutating a list while iterating it made
+    # index() match the wrong element and reprocess batches endlessly — 41,621
+    # spurious failures against 6,154 real successes.
+    queue = list(reversed(batches))
+    while queue:
+        batch = queue.pop()
         values = ",".join(
             "(" + ",".join(escape(v) for v in (
                 r[0], r[1], r[2], r[4], r[5], r[6], r[7], r[8], r[3][:3000])) + ")"
@@ -208,10 +214,9 @@ def main() -> None:
         if not result.get("success") and len(batch) > 1 and \
                 "TOOBIG" in str(result.get("errors", "")):
             half = len(batch) // 2
-            batches.insert(batches.index(batch) + 1, batch[:half])
-            batches.insert(batches.index(batch) + 2, batch[half:])
-            progress.update(len(batch))
-            continue
+            queue.append(batch[half:])
+            queue.append(batch[:half])
+            continue          # no progress tick: these rows are retried, not done
 
         if result.get("success"):
             fts = ",".join(
