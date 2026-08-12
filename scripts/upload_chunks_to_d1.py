@@ -86,6 +86,18 @@ def token() -> str:
     sys.exit("No wrangler token. Run: npx.cmd wrangler login")
 
 
+# One pooled, keep-alive connection for the whole run.
+#
+# Opening a fresh TCP connection per request exhausts Windows' supply of
+# outbound ports over thousands of calls, after which connections are refused.
+# That is why uploads ran cleanly for a few hundred rows and then failed at a
+# rising rate — 21,827 failures against 8,121 successes — while any single
+# request tested in isolation succeeded.
+SESSION = requests.Session()
+SESSION.mount("https://", requests.adapters.HTTPAdapter(
+    pool_connections=4, pool_maxsize=4, max_retries=0))
+
+
 def d1(sql: str, params: list | None = None, tok: str | None = None) -> dict:
     """
     Run a statement against D1, retrying transient network faults.
@@ -98,8 +110,9 @@ def d1(sql: str, params: list | None = None, tok: str | None = None) -> dict:
            f"/d1/database/{DATABASE_ID}/query")
     for attempt in range(4):
         try:
-            response = requests.post(
-                url, headers={"Authorization": f"Bearer {tok}"},
+            response = SESSION.post(
+                url, headers={"Authorization": f"Bearer {tok}",
+                              "Connection": "keep-alive"},
                 json={"sql": sql, "params": params or []}, timeout=180)
             if response.status_code >= 500:
                 raise requests.ConnectionError(f"HTTP {response.status_code}")
@@ -179,6 +192,7 @@ def main() -> None:
     print(f"Uploading {len(rows):,} passages to D1 (Sessions only)\n")
 
     sent = failed = 0
+    seen_errors: set[str] = set()
     progress = tqdm(total=len(rows), unit="row", ncols=84)
 
     batches: list[list] = []
@@ -229,8 +243,13 @@ def main() -> None:
             sent += len(batch)
         else:
             failed += len(batch)
-            if failed <= BATCH * 2:
-                tqdm.write("  failed: " + str(result.get("errors"))[:140])
+            # Report every distinct error once. Capping this by failure COUNT
+            # meant a run that failed 21,827 times printed nothing after the
+            # first two dozen, leaving no way to see what was wrong.
+            message = str(result.get("errors"))[:140]
+            if message not in seen_errors:
+                seen_errors.add(message)
+                tqdm.write(f"  failed: {message}")
 
         progress.update(len(batch))
         progress.set_postfix(ok=sent, fail=failed, refresh=False)
