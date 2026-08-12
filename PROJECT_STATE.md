@@ -1,6 +1,6 @@
 ﻿# ISA Document Intelligence Platform â€” project state
 
-Last updated 2026-08-07. Read this first when picking the project up.
+Last updated 2026-08-12. Read this first when picking the project up.
 
 Companion to `README.md` (what the tool is) â€” this file records **where the work
 got to, what was decided and why, and what is still wrong**.
@@ -19,14 +19,32 @@ got to, what was decided and why, and what is still wrong**.
 | 0 Â· Local toolchain | Done |
 | 1 Â· Cloudflare + GitHub | Done |
 | 2 Â· WordPress metadata harvest | Done |
-| 3 Â· Classifier | Done, being refined against review |
-| 4 Â· Download, dedupe, upload to R2 | Done |
-| 5 Â· Text extraction, AI titles, embedding | Done |
-| **6 Â· RAG query Worker** | **Not started â€” next** |
-| 7 Â· Cron job and July backfill | Not started |
-| 8â€“9 Â· Document browser and chatbot UI | Prototype only (the review page) |
+| 3 · Classifier | Done; restructured to Option B, still being refined |
+| 4 · Download, dedupe, upload to R2 | Done |
+| 5 · Text extraction, AI titles, embedding | Done |
+| 6 · RAG query Worker | **Done — live and answering** |
+| **7 · Cron job and backfill** | **Not started — next** |
+| **8–9 · Document browser and chatbot UI** | **Not started** (only the local review page exists) |
+
+**Live:** `https://isa-documents.ltjossem.workers.dev/ask?q=your+question`
+Hybrid retrieval — Vectorize semantic plus D1 FTS5 keyword, merged by Reciprocal
+Rank Fusion — over 90,046 passages of ISA session documents, citing document
+code, page number and a verbatim excerpt.
 
 **Spent so far: ~$3.50 one-time.** Running cost ~$0.40/month.
+
+### Corpus figures, 2026-08-12
+
+| | |
+|---|---|
+| Files | 24,457, deduplicated to 19,920 blobs, all in R2 |
+| Pages extracted | 171,667 (54M words, plus 1.67M recovered by OCR) |
+| Passages embedded in Vectorize | 188,020 |
+| Passages searchable in D1 (Sessions only) | 90,046 |
+| Documents after grouping language versions | ~9,800 |
+| Top-level folders | 15 |
+| Unsorted | 2,797 |
+| Completeness vs ISA catalogue | 2 missing, both absent from ISA's site too |
 
 ---
 
