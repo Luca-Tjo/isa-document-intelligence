@@ -49,10 +49,19 @@ DIMENSIONS = 1024              # measured, not assumed — see wrangler.toml
 # Arabic approach one token per character, so 25 passages of 3,000 characters is
 # 19,000 tokens of English and 75,000 of Chinese.
 #
-# Batches are therefore built to a CHARACTER budget, assuming the worst case of
-# one token per character, with headroom.
+# Batches are therefore built to a CHARACTER budget. The first version of this
+# assumed the worst case was one token per character and set the budget to
+# 40,000. That was still too generous, and it left 50 passages unembedded:
+# measured on real Chinese text, 36,258 characters produced 60,575 tokens —
+# 1.67 tokens per character, not 1.0.
+#
+# 30,000 characters is roughly 50,000 tokens at that density, which leaves
+# headroom for a script denser still. But the budget is only a first guess: the
+# GUARANTEE is that an oversized batch is split in half and retried — see
+# work(). Do not tune this number in place of that; guessing a budget is what
+# produced this bug twice.
 EMBED_BATCH = 25            # upper bound on passages per call
-CHAR_BUDGET = 40_000        # and never more than this many characters
+CHAR_BUDGET = 30_000        # and never more than this many characters
 UPSERT_BATCH = 500             # vectors per Vectorize upsert
 WORKERS = 4
 
@@ -118,6 +127,21 @@ def embed(texts: list[str], _retried: bool = False) -> tuple[list[list[float]] |
         if len(vector) != DIMENSIONS:
             return None, f"expected {DIMENSIONS} dimensions, got {len(vector)}"
     return data, None
+
+
+def oversized(error: str) -> bool:
+    """
+    True when a batch was rejected for being too long, rather than for any other
+    reason. Splitting helps only in that case — halving a batch that failed
+    authentication would just fail twice.
+
+    The message reads:
+        HTTP 400: AiError: Max context reached 60575 tokens but model
+        supports only 60000
+    """
+    lowered = error.lower()
+    return any(phrase in lowered for phrase in
+               ("max context", "context length", "context window", "too long"))
 
 
 def upsert(vectors: list[dict], _retried: bool = False) -> str | None:
@@ -206,6 +230,7 @@ def main() -> None:
     embedded = failed = 0
     pending_vectors: list[dict] = []
     pending_ids: list[str] = []
+    seen_errors: set[str] = set()
     write_lock = threading.Lock()
     progress = tqdm(total=len(rows), unit="chunk", ncols=84)
 
@@ -228,37 +253,62 @@ def main() -> None:
         pending_ids = []
 
     def work(batch):
+        """
+        Embed a batch, halving it and retrying if the model says it is too long.
+
+        Returns a LIST of (rows, vectors, error) so that a batch which had to be
+        split still reports a result for each half.
+
+        The split is done by recursion rather than by pushing halves back onto
+        the list of pending batches. upload_chunks_to_d1.py learned that the hard
+        way: inserting into the list it was iterating over made index() match the
+        wrong element and reprocess batches endlessly — 41,621 spurious failures.
+        Recursion cannot do that, and it terminates because the batch halves each
+        time and a single passage is never split again.
+        """
         texts = [r[4] for r in batch]
         vectors, error = embed(texts)
-        return batch, vectors, error
+
+        if error and len(batch) > 1 and oversized(error):
+            half = len(batch) // 2
+            return work(batch[:half]) + work(batch[half:])
+
+        return [(batch, vectors, error)]
 
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = [pool.submit(work, b) for b in batches]
         for future in as_completed(futures):
-            batch, vectors, error = future.result()
-            if error:
-                tqdm.write(f"  embed failed: {error}")
-                failed += len(batch)
-                progress.update(len(batch))
-                continue
+            # One submitted batch can come back as several results if it had to
+            # be split, so every result is handled rather than just the first.
+            for batch, vectors, error in future.result():
+                if error:
+                    # Every distinct message is reported once, however often it
+                    # occurs. Capping this by failure COUNT is what left an
+                    # earlier upload failing 21,827 times in silence.
+                    if error not in seen_errors:
+                        seen_errors.add(error)
+                        tqdm.write(f"  embed failed: {error}")
+                    failed += len(batch)
+                    progress.update(len(batch))
+                    continue
 
-            with write_lock:
-                for row, vector in zip(batch, vectors):
-                    chunk_id, sha256, page_no, chunk_index, _, _ = row
-                    pending_vectors.append({
-                        "id": chunk_id,
-                        "values": vector,
-                        # Kept small deliberately: Vectorize caps metadata, and
-                        # the passage text lives in D1 where it can be searched
-                        # by keyword as well.
-                        "metadata": {"doc": sha256, "page": page_no},
-                    })
-                    pending_ids.append(chunk_id)
-                if len(pending_vectors) >= UPSERT_BATCH:
-                    flush()
-            progress.update(len(batch))
-            progress.set_postfix(ok=embedded, fail=failed, refresh=False)
+                with write_lock:
+                    for row, vector in zip(batch, vectors):
+                        chunk_id, sha256, page_no, chunk_index, _, _ = row
+                        pending_vectors.append({
+                            "id": chunk_id,
+                            "values": vector,
+                            # Kept small deliberately: Vectorize caps metadata,
+                            # and the passage text lives in D1 where it can be
+                            # searched by keyword as well.
+                            "metadata": {"doc": sha256, "page": page_no},
+                        })
+                        pending_ids.append(chunk_id)
+                    if len(pending_vectors) >= UPSERT_BATCH:
+                        flush()
+                progress.update(len(batch))
+                progress.set_postfix(ok=embedded, fail=failed, refresh=False)
 
     with write_lock:
         flush()
