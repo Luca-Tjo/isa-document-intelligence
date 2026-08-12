@@ -39,27 +39,26 @@ code, page number and a verbatim excerpt.
 |---|---|
 | Files | 24,457, deduplicated to 19,920 blobs, all in R2 |
 | Pages extracted | 171,667 (54M words, plus 1.67M recovered by OCR) |
-| Passages embedded in Vectorize | 188,020 |
+| Passages built | 188,020 |
+| Passages embedded in Vectorize | 188,020 (100%) |
 | Passages searchable in D1 (Sessions only) | 90,046 |
 | Documents after grouping language versions | ~9,800 |
 | Top-level folders | 15 |
-| Unsorted | 2,797 |
+| Unsorted | 2,638 files / 2,246 blobs / 1,959 documents |
 | Completeness vs ISA catalogue | 2 missing, both absent from ISA's site too |
 
----
+**Unsorted is three different numbers and it matters which is quoted.** 2,638 rows
+in `classified` (one per file, so six language versions count six times); 2,246
+unique blobs after deduplication; 1,959 document groups, which is what the review
+page displays and what a reader actually sees. An earlier version of this table
+said 2,797, which matches none of them — the lineage of the real figure is 4,107
+before the Option B rules, 2,916 after them, 2,638 once observer applications and
+stakeholder submissions were subfoldered.
 
-## Corpus, in numbers
-
-| | |
-|---|---|
-| Files downloaded | 24,457 (zero failures) |
-| Unique blobs after dedupe | 19,920 (4,537 duplicates collapsed, 18.6%) |
-| Stored in R2 | All, verified byte-identical on sample |
-| Pages of text extracted | 171,667 |
-| Words | 54 million |
-| Passages embedded | 183,110 (100%) |
-| Documents after grouping language versions | 10,557 |
-| Scanned pages needing OCR | 4,770 (2.78%) â€” never actually run |
+Detail behind those figures: 24,457 files downloaded with zero failures,
+deduplicated to 19,920 unique blobs (4,537 collapsed, 18.6%), all verified
+byte-identical in R2 on sample. 4,770 pages (2.78%) were scanned and have been
+OCRed.
 
 ---
 
@@ -147,9 +146,24 @@ which flags 30% of pages â€” title pages, tables. The correct test (no text
 image present) gives 2.3%. That is the difference between OCR costing ~Â£70 and
 ~Â£0.70.
 
-**Embedding batches sized by count, not content.** 25 passages is 19,000 tokens of
-English but 75,000 of Chinese, which tokenises near one token per character.
-Batches are now built to a character budget.
+**Embedding batches sized by count, not content — and then by a guessed budget.**
+25 passages is 19,000 tokens of English but 75,000 of Chinese. Batches moved to a
+character budget of 40,000, assuming the worst case was one token per character.
+
+That assumption was wrong and the bug survived it, leaving 50 passages unembedded
+until 2026-08-12. Measured on real Chinese text, 36,258 characters produced
+**60,575 tokens — 1.67 tokens per character**, against a 60,000-token limit.
+
+The lesson is not "40,000 was the wrong number". It is that **a guessed budget is
+not a guarantee**. The budget is now 30,000 as a first approximation, but the
+actual guarantee is that a batch rejected for length is **split in half and
+retried** until it fits, which holds for any script. Note `oversized()` splits
+only on a context-length rejection — halving a batch that failed authentication
+would just fail twice.
+
+The split is done by recursion inside the worker, deliberately *not* by pushing
+halves back onto the list being iterated over. That is the mistake that produced
+41,621 spurious failures in the D1 uploader.
 
 **glm-4.7-flash returned nothing.** It is a reasoning model: it spent its whole
 token budget deliberating and produced no answer, costing $0.04 across 200
@@ -253,8 +267,11 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
    D1; no re-embedding needed.
 6. **The `isba` document group has 69 files** wrongly merged â€” documents named just
    `isba` with no distinguishing code.
-7. **D1 has no data in it yet.** Chunk text lives only in the local SQLite. Step 6
-   needs it uploaded, with FTS5 enabled.
+7. ~~D1 has no data in it yet.~~ **Done 2026-08-12.** 90,046 Sessions passages
+   uploaded with FTS5 enabled, after six faults in succession — see the commit
+   history for 11–12 August. **D1 still holds no document catalogue**: only
+   `chunks` and the FTS index. The browser (steps 8–9) needs `classified`
+   uploaded before it can list anything.
 8. **Duplicate rows in the browser.** Two causes, both visible on `ISBA/31/A/L.1`:
    the same content appears under several CSV rows so one file shows three times;
    and the same document appears as two entries because one row grouped by
@@ -283,6 +300,46 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
    on `" - "` dropped the second code. Seven documents looked absent when all six
    of their language versions were present. Codes are now found by scanning the
    whole title, recovering 525 secondary codes.
+
+10. ~~50 passages never embedded.~~ **Fixed 2026-08-12. Vectorize now holds
+    188,020 of 188,020 — verified against the live `/health` endpoint, which
+    initially still read 187,970 because the index count lags a few minutes
+    behind an upsert.** The diagnosis is kept below because the reasoning matters
+    more than the fix.
+
+    All 50 embedded **one at a time**. Batched as the script built them, both
+    batches failed:
+
+        HTTP 400: Max context reached 60,575 tokens but model supports only 60,000
+
+    36,258 characters produced 60,575 tokens — **1.67 tokens per character**.
+    `CHAR_BUDGET` is 40,000, which is comfortable for English and roughly 67,000
+    tokens of Chinese. This is the *same* bug already recorded as fixed under
+    "embedding batches sized by count, not content": moving to a character budget
+    fixed the general case, but 40,000 characters is still over the limit for the
+    densest script in the corpus. 48 of the 50 are Chinese.
+
+    **Nothing searchable is missing.** The affected documents are ISBA/3/A/4 and
+    ISBA/3/A/5 (Chinese), a Chinese document in `Unsorted`, and two English
+    passages in browse-only `Membership-and-Elections`. Every other language
+    version of both ISBA documents is fully embedded — English 28/28 and 16/16 —
+    so the content is retrievable, and bge-m3 is multilingual, so a Chinese
+    question still reaches the English text.
+
+    **The fix applied:** split the batch in half and retry on a context-length
+    400, as `upload_chunks_to_d1.py` already does for `SQLITE_TOOBIG` — robust for
+    any script rather than tuned for one, and no slower for English. `CHAR_BUDGET`
+    also dropped to 30,000 so the common case does not need the retry. Verified
+    offline against a stub before running: an oversized batch recovered all 25
+    rows in 7 calls, a batch that fits was not split, and a single passage too
+    long to split failed once rather than recursing forever. The real run then
+    embedded all 50 with zero failures.
+
+    Side observation worth checking during the browser work: the Chinese versions
+    produce far more passages than the English (50 vs 28, 33 vs 16), and one page
+    yielded eleven overlapping fragments each one word shorter than the last
+    (`idx 9`–`19` on page 13 of ISBA/3/A/5). The chunker's sliding window looks
+    wrong for Chinese, which inflates the index with near-duplicates.
 
 ---
 
@@ -559,10 +616,32 @@ R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
 
 ## Next step
 
-**Step 6 â€” the RAG query Worker.** Needs, in order:
+**Steps 8–9 — the document browser and chat UI.** Nothing exists yet; colleagues
+currently query a raw JSON endpoint. `scripts/generate_review.py` (468 lines,
+two-pane tree, collapses language versions into one row per document) is the
+prototype to copy.
 
-1. Upload chunk text to D1 and enable FTS5 (nothing is in D1 yet)
-2. Hybrid retrieval: Vectorize semantic + D1 keyword, merged by Reciprocal Rank
-   Fusion, top 10 to the LLM
-3. Filter non-English duplicates at query time
-4. Return citations using `display_label` so they match the browser exactly
+**The first job is not the interface — it is getting the catalogue into D1.**
+D1 currently holds only `chunks` and the FTS index. The 24,458 rows of
+`classified` (titles, folders, codes, languages, labels) exist *only* in the
+local SQLite file, so the browser has nothing to list. This is a prerequisite
+whatever the interface looks like, and it is not wasted by the folder tidying
+still outstanding: folder is a column, so re-tidying is an UPDATE, per the
+storage decision above.
+
+Then, in order:
+
+1. Upload `classified` to D1 as a document registry
+2. Browser API endpoints: folder tree, document listing, search, download via R2
+3. The two-pane browser UI on Cloudflare Pages
+4. The chat UI over the existing `/ask` endpoint
+5. A rate limit before it goes public — queries cost money and the endpoint is open
+
+Still outstanding on the chatbot itself: **non-English duplicates are not yet
+filtered at query time** (known problem 5). The Worker retrieves across all six
+languages, so the same passage can occupy several of the eight context slots.
+
+**Step 7 — the cron job** is the least urgent thing on the list. The corpus is
+verified complete to the CSV cutoff; the backfill window simply grows by a day
+each day. It is self-contained and has no dependency on anything else, so it is a
+good candidate to run while a review is in progress.
