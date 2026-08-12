@@ -93,6 +93,8 @@ def token() -> str:
 # That is why uploads ran cleanly for a few hundred rows and then failed at a
 # rising rate — 21,827 failures against 8,121 successes — while any single
 # request tested in isolation succeeded.
+_TOKEN: str | None = None
+
 SESSION = requests.Session()
 SESSION.mount("https://", requests.adapters.HTTPAdapter(
     pool_connections=4, pool_maxsize=4, max_retries=0))
@@ -116,7 +118,21 @@ def d1(sql: str, params: list | None = None, tok: str | None = None) -> dict:
                 json={"sql": sql, "params": params or []}, timeout=180)
             if response.status_code >= 500:
                 raise requests.ConnectionError(f"HTTP {response.status_code}")
-            return response.json()
+
+            payload = response.json()
+            # Wrangler's OAuth token lasts about an hour, and this run takes
+            # longer than that. Renew and retry rather than failing every
+            # remaining batch — 7,503 rows were lost to this before it was
+            # handled here, though the other scripts already did.
+            errors = str(payload.get("errors", ""))
+            if not payload.get("success") and (
+                    "Authentication" in errors or "not authorized" in errors):
+                global _TOKEN
+                _TOKEN = token()
+                tok = _TOKEN
+                continue
+
+            return payload
         except (requests.ConnectionError, requests.Timeout):
             if attempt == 3:
                 return {"success": False, "errors": [{"message": "connection failed"}]}
