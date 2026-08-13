@@ -139,6 +139,39 @@ def session_urls(html: str) -> list[str]:
     return urls
 
 
+# The Statements tab is built differently from the document tabs: an <h3> names
+# the organ, then a Bootstrap accordion holds one collapsible section per agenda
+# item, each containing a <ul> of individual statements.
+#
+#     <h3>Council</h3>
+#       <button>Written Statements on Item 1</button>
+#         <div class="accordion-body"><ul><li><a href="...pdf">Germany</a>
+#
+# Requiring an ISBA code, as the document tabs allow, skipped every one of these.
+STATEMENT_ORGAN = re.compile(r"<h3[^>]*>(.*?)</h3>(.*?)(?=<h3[^>]*>|\Z)", re.S)
+STATEMENT_ITEM = re.compile(
+    r'<button[^>]*>(.*?)</button>(.*?)(?=<div class="accordion-item"|\Z)', re.S)
+STATEMENT_LINK = re.compile(r'<li>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.S)
+
+
+def parse_statements(body: str, url: str, session: int | None) -> list[tuple]:
+    records = []
+    for organ_raw, section in STATEMENT_ORGAN.findall(body):
+        organ = clean(organ_raw) or "Statements"
+        for item_raw, item_body in STATEMENT_ITEM.findall(section):
+            item = clean(item_raw)
+            for href, label in STATEMENT_LINK.findall(item_body):
+                if not re.search(r"\.(pdf|docx?|xlsx?)$", href, re.I):
+                    continue
+                speaker = clean(label)
+                title = f"{item} – {speaker}" if speaker else item
+                # Statements are filed under Statements/{organ}, not the organ
+                # itself, so they never mix with that organ's own documents.
+                records.append((url, session, f"Statements/{organ}", None,
+                                title, "en", href))
+    return records
+
+
 def parse(html: str, url: str) -> list[tuple]:
     session_match = re.search(r"/(\d+)(?:st|nd|rd|th)-session", url)
     session = int(session_match.group(1)) if session_match else None
@@ -146,6 +179,11 @@ def parse(html: str, url: str) -> list[tuple]:
     records = []
     for tab_id, body in TAB.findall(html):
         organ = ORGANS.get(tab_id.lower(), tab_id)
+
+        if tab_id.lower() == "statements":
+            records.extend(parse_statements(body, url, session))
+            continue
+
         for block in ROW.findall(body):
             code_match = CODE.search(block)
             heading = clean(code_match.group(1)) if code_match else ""
