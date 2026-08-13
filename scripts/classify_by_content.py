@@ -92,7 +92,10 @@ RELATIONSHIPS = [
 
 PROMPT = """You are cataloguing documents of the International Seabed Authority.
 
-Read the page text and reply with ONLY a JSON object, no other words.
+Read the text and reply with ONLY a JSON object, no other words.
+
+The file is named: {filename}
+{known}
 
 {{
   "origin": "internal" if the AUTHORITY itself produced this document, or
@@ -120,21 +123,37 @@ Rules:
   regulation, an NGO's submission, a contractor's report, an academic response.
   Anything sent TO the Authority is external, even when the Authority later
   circulates it.
-- Judge from what the text SAYS, not from any filename.
+- The TEXT is the main evidence. The filename is a secondary clue and often
+  names the sender when the text does not: "Baseline environmental data template
+  (Finland)" was submitted by Finland even though the page itself is a blank ISA
+  template. Use it, but never let it override what the text plainly says.
+- Many of these are ISA templates FILLED IN by someone else. The heading will be
+  ISA's; the substance is the sender's. Such a document is "external", and the
+  submitter is whoever filled it in, not the Authority.
 - A document that merely cites a code in passing is "mentions_only". Only use
   "comments_on" or "proposes_amendment_to" when responding to that document is
   the point of this one.
 - Never invent a code. If none is printed, use null.
 - Reply in English even when the document is not.
 
-Page text:
+Document text:
 ---
 {text}
 ---"""
 
 
-def build_prompt(text: str) -> str:
+def build_prompt(text: str, filename: str, known_code: str | None) -> str:
+    # State what is already known rather than asking the model to rediscover it.
+    # In the first sample it called ISA's own LTC guidelines "external" and put
+    # a document code in the submitter field; both are avoidable by telling it
+    # what the catalogue already proves.
+    known = (f"ISA's own catalogue lists this as document {known_code}, so the "
+             f"Authority published it and origin is \"internal\".\n"
+             if known_code else
+             "ISA's catalogue does not list this as one of its own documents.\n")
     return PROMPT.format(
+        filename=filename or "(no filename)",
+        known=known,
         kinds="\n".join(f"  - {k}: {d}" for k, d in KINDS),
         relationships="\n".join(f"  - {r}: {d}" for r, d in RELATIONSHIPS),
         text=text[:MAX_CHARS])
@@ -176,20 +195,48 @@ def targets(connection: sqlite3.Connection, scope: str, limit: int | None):
     }[scope]
 
     rows = connection.execute(f"""
-        SELECT DISTINCT d.sha256, c.title, c.relates_to
+        SELECT d.sha256, c.title,
+               -- A code from the catalogue or the filename PROVES the Authority
+               -- published it; a code read from body text proves nothing.
+               MAX(CASE WHEN c.identity_source IN ('catalogue', 'filename_code')
+                        THEN c.canonical_code END) AS trusted_code
         FROM classified c
         JOIN downloads d ON d.row_key = c.row_key
         {where}
           AND d.sha256 NOT IN (SELECT sha256 FROM content_classification)
+        GROUP BY d.sha256
     """).fetchall()
     return rows[:limit] if limit else rows
 
 
 def page_text_for(connection: sqlite3.Connection, sha: str) -> str:
+    """
+    The opening pages, plus a sample from further in.
+
+    Reading only pages 1-2 made every filled-in review template look identical:
+    Sweden, Finland, Ifremer and the United States all came back as "Template
+    for the review of draft standards and guidelines", because that is ISA's
+    boilerplate heading and the substance each of them wrote begins later.
+    """
     rows = connection.execute(
-        "SELECT text FROM pages WHERE sha256 = ? AND page_no <= 2 ORDER BY page_no",
+        "SELECT page_no, text FROM pages WHERE sha256 = ? ORDER BY page_no",
         (sha,)).fetchall()
-    return "\n".join(r[0] or "" for r in rows).strip()
+    if not rows:
+        return ""
+
+    opening = "\n".join(r[1] or "" for r in rows[:2]).strip()
+    if len(rows) <= 3:
+        return opening
+
+    # Two samples from the body, at roughly a third and two thirds through.
+    middle = []
+    for fraction in (0.34, 0.67):
+        index = min(len(rows) - 1, max(2, int(len(rows) * fraction)))
+        page_no, text = rows[index]
+        if text:
+            middle.append(f"[page {page_no}]\n{text[:1200]}")
+
+    return (opening + "\n\n" + "\n\n".join(middle)).strip()
 
 
 def main() -> None:
@@ -232,23 +279,28 @@ def main() -> None:
     # used from more than one thread, and the workers only need to make HTTP
     # calls - there is no reason for them to touch the database at all.
     print("  loading page text...")
-    documents = [(sha, page_text_for(connection, sha)) for sha, _, _ in rows]
+    documents = [(sha, title, code, page_text_for(connection, sha))
+                 for sha, title, code in rows]
 
     refresh_token()
 
     def work(document):
-        sha, text = document
+        sha, title, known_code, text = document
         if not text:
-            return sha, None, "no extracted text"
-        parsed, _, _, error = ask(wrangler_token(), build_prompt(text))
-        return sha, parsed, error
+            return sha, None, 0, 0, "no extracted text"
+        parsed, tokens_in, tokens_out, error = ask(
+            wrangler_token(), build_prompt(text, title, known_code))
+        return sha, parsed, tokens_in, tokens_out, error
 
     done = failed = 0
+    total_in = total_out = 0
     progress = tqdm(total=len(rows), unit="doc", ncols=80)
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = [pool.submit(work, d) for d in documents]
         for future in as_completed(futures):
-            sha, parsed, error = future.result()
+            sha, parsed, tokens_in, tokens_out, error = future.result()
+            total_in += tokens_in
+            total_out += tokens_out
             if error or not parsed:
                 connection.execute(
                     "INSERT OR REPLACE INTO content_classification "
@@ -279,6 +331,20 @@ def main() -> None:
     progress.close()
 
     print(f"\nClassified {done:,}  |  failed {failed:,}")
+
+    # Measured, not estimated. Luca must approve spending, and an approval is
+    # only meaningful if the figure it rests on came from a real run.
+    if done:
+        remaining = connection.execute(
+            "SELECT COUNT(*) FROM blobs WHERE sha256 NOT IN "
+            "(SELECT sha256 FROM content_classification)").fetchone()[0]
+        print(f"\nTOKENS USED   {total_in:,} in  |  {total_out:,} out")
+        print(f"  per document  {total_in/done:,.0f} in  |  {total_out/done:,.0f} out")
+        print(f"\nTO CLASSIFY THE REMAINING {remaining:,} DOCUMENTS:")
+        print(f"  approximately {remaining*total_in/done/1e6:,.1f}M tokens in, "
+              f"{remaining*total_out/done/1e6:,.1f}M out")
+        print("  check this against Cloudflare's Workers AI billing before "
+              "running it")
     connection.close()
 
 
