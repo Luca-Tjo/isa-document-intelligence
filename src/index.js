@@ -35,8 +35,23 @@ const CORS = {
 };
 
 const TOP_K = 24;          // candidates from each search before merging
+const POOL = 40;           // fused candidates loaded before de-duplication
 const CONTEXT = 8;         // passages actually shown to the model
 const RRF_K = 60;          // Reciprocal Rank Fusion constant
+
+// An English answer was being built from the Spanish ISBA/17/A/2 and the French
+// ISBA/19/A/2, and ISBA/3/A/5 appeared twice from two files holding the same
+// text. The language versions carry IDENTICAL content, so six of them occupy
+// six of the eight slots and the model sees one source where it should see six.
+//
+// Luca: "if you are referencing the french and english version of the same
+// document like ISBA/25/A/3 then I want only 1 reference".
+//
+// Non-English documents are NOT excluded - he asked for them to stay
+// searchable, and bge-m3 matches across languages, so a French passage can be
+// the thing that surfaces a document an English query would have missed. Only
+// the DUPLICATES are collapsed, preferring English where a choice exists.
+const LANGUAGE_RANK = { en: 0, fr: 1, es: 2, ru: 3, ar: 4, ch: 5 };
 
 const SYSTEM_PROMPT = `You answer questions about International Seabed Authority documents.
 
@@ -111,6 +126,65 @@ async function loadPassages(env, ids) {
   return ids.map((id) => byId.get(id)).filter(Boolean);
 }
 
+/**
+ * Collapse language versions of the same page into one passage.
+ *
+ * Keyed on document AND page, so a document genuinely relevant across two pages
+ * still contributes both — what is removed is the same page repeated in another
+ * language. Ranking order is preserved: the winner keeps the position of the
+ * best-ranked member of its group, so de-duplication never promotes a weak
+ * match above a strong one.
+ */
+function collapseLanguages(passages) {
+  // Pick the winning language per document+page, then keep EVERY passage in
+  // that language.
+  //
+  // Keeping only one passage per document+page was wrong and measurably
+  // degraded an answer: two files of ISBA/3/A/5 chunk page 1 differently (16
+  // chunks against 17), so their "page 1" passages hold different spans of
+  // text. Collapsing them dropped the span carrying the 1998 budget figure and
+  // the answer changed from "$4,703,900" to "not explicitly stated".
+  //
+  // Different languages are the same content and collapse. Different chunks of
+  // the same page are different content and must not.
+  const winner = new Map();
+  for (const passage of passages) {
+    const key = `${passage.code || passage.doc || passage.label}|${passage.page}`;
+    const rank = LANGUAGE_RANK[passage.language] ?? 9;
+    const held = winner.get(key);
+    if (held === undefined || rank < held) winner.set(key, rank);
+  }
+  return passages.filter((passage) => {
+    const key = `${passage.code || passage.doc || passage.label}|${passage.page}`;
+    return (LANGUAGE_RANK[passage.language] ?? 9) === winner.get(key);
+  });
+}
+
+/** One citation per DOCUMENT, listing every page drawn on. */
+function citationsFor(passages) {
+  const documents = new Map();
+  for (const passage of passages) {
+    const key = passage.code || passage.label;
+    const held = documents.get(key);
+    if (held) {
+      if (!held.pages.includes(passage.page)) held.pages.push(passage.page);
+      continue;
+    }
+    documents.set(key, {
+      document: passage.label,
+      code: passage.code,
+      pages: [passage.page],
+      date: passage.pubdate,
+      language: passage.language,
+      excerpt: passage.text.slice(0, 320).trim() + "…",
+    });
+  }
+  return [...documents.values()].map((citation) => ({
+    ...citation,
+    pages: citation.pages.sort((a, b) => a - b),
+  }));
+}
+
 async function answer(env, question, passages) {
   const context = passages
     .map((p, i) => `[${i + 1}] ${p.code || p.label} (page ${p.page})\n${p.text}`)
@@ -141,8 +215,11 @@ async function handleAsk(env, question) {
     keywordSearch(env, question),
   ]);
 
-  const ranked = fuse(semantic, keyword).slice(0, CONTEXT);
-  const passages = await loadPassages(env, ranked);
+  // Load a wider pool than is needed, because de-duplication removes some.
+  // Trimming to CONTEXT first would leave fewer than CONTEXT distinct sources.
+  const ranked = fuse(semantic, keyword).slice(0, POOL);
+  const pool = await loadPassages(env, ranked);
+  const passages = collapseLanguages(pool).slice(0, CONTEXT);
 
   if (!passages.length) {
     return {
@@ -159,18 +236,12 @@ async function handleAsk(env, question) {
     question,
     answer: text,
     disclaimer: "Answers are AI-generated and should be verified against the source document.",
-    citations: passages.map((p) => ({
-      document: p.label,
-      code: p.code,
-      page: p.page,
-      date: p.pubdate,
-      language: p.language,
-      excerpt: p.text.slice(0, 320).trim() + "…",
-    })),
+    citations: citationsFor(passages),
     searched: {
       semantic: semantic.length,
       keyword: keyword.length,
-      used: passages.length,
+      pooled: pool.length,
+      afterDuplicateLanguages: passages.length,
     },
     ms: Date.now() - started,
   };

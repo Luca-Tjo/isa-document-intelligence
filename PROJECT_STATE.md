@@ -634,7 +634,73 @@ list instead of taking whatever sits beside the DR number in the filename.
 
 ---
 
+## Decisions from 2026-08-13
+
+**Chatbot scope: coded session documents only, FOR NOW.** Luca: "some documents
+should be able to be quoted that have no code but these documents are ones that
+I will add later, for now it is just the session document the ones with codes."
+**To add later: workshop documents, REMPs, environmental thresholds.** These are
+authoritative and belong in scope; they are excluded only until the folder work
+settles.
+
+**UNCLOS full text should be added to the chatbot corpus.** Luca, noted for
+later: "you could also pull the entire text of UNCLOS for the Chatbot to use as
+well which I think will be useful for people if they want to ask questions."
+Not an ISA document, so it sits outside the corpus pipeline — it needs its own
+source, and citations must make clear it is the Convention rather than an ISA
+document.
+
+**Languages: keep all of them searchable, collapse duplicates in ANSWERS only.**
+Luca: "the chatbot should include answers from other languages", and then "if
+you are referencing the french and english version of the same document like
+ISBA/25/A/3 then I want only 1 reference."
+
+Implemented in `src/index.js`: the fused pool widens to 40, language versions of
+the same document+page collapse preferring English, and citations list one entry
+per DOCUMENT with the pages drawn on.
+
+**The collapse key cost an answer before it was right.** Keying on
+document+page alone dropped genuinely different content: two files of ISBA/3/A/5
+chunk page 1 differently, 16 chunks against 17, so their "page 1" passages hold
+different spans. Collapsing them lost the span carrying the 1998 budget and the
+answer changed from "$4,703,900" to "not explicitly stated". The rule is now:
+pick the winning language per document+page, then keep EVERY passage in that
+language. Different languages are the same content; different chunks are not.
+
+**In the BROWSER, show every language.** Luca: "for the actual folders and stuff
+I would want you to present all the langues for people to use of an indivudal
+document." One row per document, one pill per language. The de-duplication above
+applies only to what the chatbot quotes.
+
+## Folder structure — built from ISA's own site, 2026-08-13
+
+Luca asked for the tree to follow isa.org.jm. Their live navigation is **About
+the Authority / Our Work / Documents and Resources / Media Centre / Sessions**,
+which is NOT the same as their database post types — the post types say how
+their CMS is organised, the navigation says how a person is expected to find
+things. Build to the navigation.
+
+Confirmed on the site: `Protection of the marine environment` subdivides into
+Environmental Impact Assessments, Regional Environmental Management Plans and
+Environmental Thresholds — exactly the three Luca named. `Publications`
+subdivides into General, Technical Studies, Studies and Reports, Workshop
+Reports, Policy Briefs, Discussion Papers, Brochures, Selected Decisions.
+**Technical Studies run 1 to 33**, as he said.
+
 ## Standing instruction from Luca
+
+**ASK BEFORE SPENDING ANYTHING. Every time.** 2026-08-13, stated twice: "if
+something costs something you need to let me know and get my approval" and
+"every single time something costs you need to tell me so I can approve."
+
+This covers every billable call, not merely large ones: Workers AI inference,
+embeddings, OCR, D1 row writes. State what it will cost and what it buys,
+**before** running it, and wait. A run being cheap is not a reason to skip
+asking — the judgement is his, not ours.
+
+Estimate honestly and say when an estimate is uncertain. Where the figure is not
+known, offer to measure it on a deliberately tiny run and extrapolate, rather
+than guessing at scale.
 
 **Do not treat any subset of documents as negligible.** Small percentages have
 twice turned out to be significant: 2.78% scanned pages hid the English versions
