@@ -104,6 +104,22 @@ def filename_supports(code: str, title: str) -> bool:
     # Leading ISBA dropped or mistyped: sba24c7-s.
     if len(normalised_code) > 4 and normalised_code[4:] in normalised_title:
         return True
+
+    # Body and number only, with no session at all: `ltc-3-ru` is ISBA/26/LTC/3,
+    # `ltc-7-a` is ISBA/25/LTC/7 (a/c/e/f/r/s being ISA's language letters), and
+    # `ltc9-rev1` is ISBA/21/LTC/9/Rev.1. Fourteen genuine ISA documents were
+    # demoted before this case was handled, found when a later classification
+    # pass called ISA's own LTC recommendations "external".
+    #
+    # ANCHORED deliberately. An unanchored "ltc3" would also match a file named
+    # `ltc3-comments-germany`, which is exactly the kind of file that SHOULD be
+    # demoted.
+    match = re.match(r"^ISBA/\d+/([A-Z]+)/(\d+)(.*)$", code)
+    if match:
+        body, number, tail = match.groups()
+        stem = normalise(f"{body}{number}{tail}")
+        if stem and normalised_title.startswith(stem):
+            return True
     return False
 
 
@@ -481,7 +497,40 @@ def main() -> None:
     parser.add_argument("--review", action="store_true")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--purge-d1", action="store_true")
+    parser.add_argument("--restore", action="store_true",
+                        help="give back codes to rows the guards now protect")
     args = parser.parse_args()
+
+    if args.restore:
+        # A demotion that a guard would now catch was a mistake. Because the
+        # code was moved to relates_to rather than deleted, it can simply be
+        # put back.
+        connection = sqlite3.connect(str(DB), timeout=30)
+        rows = connection.execute("""
+            SELECT row_key, relates_to, title, human_title
+            FROM classified
+            WHERE relates_to IS NOT NULL AND relates_to != ''""").fetchall()
+        restore = [r for r in rows if filename_supports(r[1], r[2])]
+
+        print(f"restoring {len(restore)} of {len(rows)} demoted rows\n")
+        for _, code, title, _ in restore:
+            print(f"   {title[:34]:36} -> {code}")
+        if not restore:
+            return
+
+        connection.executemany("""
+            UPDATE classified
+            SET canonical_code = relates_to, relates_to = NULL,
+                chatbot_eligible = 1,
+                display_label = relates_to ||
+                    (CASE WHEN human_title IS NOT NULL
+                          THEN ' – ' || human_title ELSE '' END)
+            WHERE row_key = ?""", [(r[0],) for r in restore])
+        connection.commit()
+        print(f"\nrestored {len(restore)} rows")
+        print("their passages must be re-uploaded to D1 separately")
+        connection.close()
+        return
 
     read_only = not (args.apply or args.purge_d1)
     connection = sqlite3.connect(

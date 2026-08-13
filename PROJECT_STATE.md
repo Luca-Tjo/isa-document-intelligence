@@ -634,6 +634,29 @@ list instead of taking whatever sits beside the DR number in the filename.
 
 ---
 
+## Cross-reference against the session pages — the best ground truth available
+
+Luca's suggestion, 2026-08-13: "go to isa.org.jm sessions and cross reference the
+documents from each of the tabs."
+
+Each session page carries tabs — Assembly, Council, Finance Committee, **Legal &
+Technical Commission**, Statements, Intersessional Work — and each lists document
+codes with their titles and a link per language. `ISBA/26/LTC/L.1` appears with
+AR, CH, EN, ES, FR and RU. That is exactly the mapping this project has spent
+weeks reconstructing from filenames.
+
+    https://isa.org.jm/sessions/26th-session-2020/#technical
+
+**Do not use WebFetch to read these tabs.** It reported twice that no
+`ISBA/26/LTC/` codes were present. They are — Luca sent a screenshot. The tab
+content sits behind a URL fragment and the summarising step did not surface it.
+Use a real browser, or fetch the fragment URL directly and parse the markup.
+Our own harvested catalogue settles it independently: **239 LTC-coded entries**
+in `cms_posts`, including `ISBA/26/LTC/3`.
+
+The page layout is also a good model for the browser in steps 8-9: the code as
+the heading, the title beneath it, and a row of language links.
+
 ## Decisions from 2026-08-13
 
 **Chatbot scope: coded session documents only, FOR NOW.** Luca: "some documents
