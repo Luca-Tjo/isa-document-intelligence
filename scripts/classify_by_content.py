@@ -1,0 +1,286 @@
+"""
+Work out what a document IS by reading it, not by looking at its filename.
+
+WHY
+---
+Every folder rule in this project so far was built from filenames and title
+patterns, which is exactly why the structure is a mess: `PEW_1` and `nauru_2`
+tell you nothing, and `Netherlands` tells you a country, not a subject. The full
+text of all 171,667 pages is already extracted and sitting in `pages`. Use it.
+
+WHAT IT DECIDES
+---------------
+For each document, from its own words:
+
+  kind             what the document IS, in ISA's own vocabulary
+  is_official      is this a document the Authority published, or something
+                   sent TO the Authority by someone else
+  responds_to      the ISBA code this document answers, comments on or amends
+  relationship     HOW it relates to that code - and crucially this includes
+                   `mentions_only`
+
+That last field exists because of a specific correction from Luca: "not all
+documents that reference the file have to do with it." A document quoting a code
+once in a footnote is not a comment on it, and filing it under that document
+would be wrong. Only `comments_on`, `proposes_amendment_to` and `responds_to`
+justify filing a document alongside the one it discusses.
+
+CATEGORIES ARE ISA'S, NOT OURS
+------------------------------
+`kind` is drawn from ISA's own post types, and the mineral and publication
+categories from their taxonomies, both harvested into `cms_terms`. Matching
+their vocabulary means a colleague recognises the structure instead of learning
+ours.
+
+Usage:
+    python scripts/classify_by_content.py --sample 25   # verify quality first
+    python scripts/classify_by_content.py --demoted     # the 767 with relates_to
+    python scripts/classify_by_content.py --all
+    python scripts/classify_by_content.py --report
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from tqdm import tqdm
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ai_enrich import MAX_CHARS, ask, refresh_token, wrangler_token
+
+ROOT = Path(__file__).resolve().parent.parent
+DB = ROOT / "data" / "metadata.sqlite"
+WORKERS = 6
+
+# ISA's own post types, plus the distinctions their taxonomies imply.
+KINDS = [
+    ("official_document",
+     "a document the Authority itself issued - decision, report of the "
+     "Secretary-General, agenda, draft regulations, statement of the President"),
+    ("member_state_submission",
+     "comments, proposals or a position sent to the Authority BY a State"),
+    ("stakeholder_comment",
+     "comments sent BY an observer, NGO, academic body or industry group"),
+    ("contractor_submission",
+     "a report or application from a contractor holding an exploration contract"),
+    ("statement_or_speech", "a delivered statement, intervention or speech"),
+    ("workshop_report", "the report or proceedings of a workshop"),
+    ("technical_study", "a technical study, discussion paper or policy brief"),
+    ("environmental_document",
+     "a REMP, environmental impact assessment, or environmental threshold"),
+    ("administrative",
+     "internal administration - staff rules, budget forms, nomination forms"),
+    ("correspondence", "a letter or note verbale"),
+    ("other", "none of the above"),
+]
+
+RELATIONSHIPS = [
+    ("comments_on", "this document's PURPOSE is to comment on that document"),
+    ("proposes_amendment_to", "it proposes changes to that document's text"),
+    ("responds_to", "it answers a request or invitation made in that document"),
+    ("supersedes", "it is a later revision of that document"),
+    ("mentions_only",
+     "the code appears only as a passing citation or in a footnote - the "
+     "document is NOT about it"),
+    ("none", "no other document is referenced"),
+]
+
+PROMPT = """You are cataloguing documents of the International Seabed Authority.
+
+Read the page text and reply with ONLY a JSON object, no other words.
+
+{{
+  "origin": "internal" if the AUTHORITY itself produced this document, or
+            "external" if it came from outside the Authority,
+  "subject": a short phrase, at most 12 words, saying what it is about,
+  "responds_to": the ISBA document code this text comments on, amends or
+                 answers, copied exactly as printed, or null,
+  "relationship": one of the relationship values below,
+  "submitter": the State, organisation or company that produced it, or null if
+               the Authority produced it,
+  "confidence": "high", "medium" or "low"
+}}
+
+kind must be exactly one of:
+{kinds}
+
+relationship must be exactly one of:
+{relationships}
+
+Rules:
+- "internal" means the Authority produced it: session documents, decisions,
+  reports of the Secretary-General, draft regulations, REMPs, workshop reports,
+  technical studies. These are the Authority's own record.
+- "external" means it came from outside: a State's comments on a draft
+  regulation, an NGO's submission, a contractor's report, an academic response.
+  Anything sent TO the Authority is external, even when the Authority later
+  circulates it.
+- Judge from what the text SAYS, not from any filename.
+- A document that merely cites a code in passing is "mentions_only". Only use
+  "comments_on" or "proposes_amendment_to" when responding to that document is
+  the point of this one.
+- Never invent a code. If none is printed, use null.
+- Reply in English even when the document is not.
+
+Page text:
+---
+{text}
+---"""
+
+
+def build_prompt(text: str) -> str:
+    return PROMPT.format(
+        kinds="\n".join(f"  - {k}: {d}" for k, d in KINDS),
+        relationships="\n".join(f"  - {r}: {d}" for r, d in RELATIONSHIPS),
+        text=text[:MAX_CHARS])
+
+
+VALID_KINDS = {k for k, _ in KINDS}
+VALID_RELATIONSHIPS = {r for r, _ in RELATIONSHIPS}
+
+
+def init_db(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS content_classification (
+            sha256       TEXT PRIMARY KEY,
+            kind         TEXT,
+            origin       TEXT,          -- 'internal' (ISA produced) or 'external'
+            subject      TEXT,
+            responds_to  TEXT,
+            relationship TEXT,
+            submitter    TEXT,
+            confidence   TEXT,
+            error        TEXT,
+            classified_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""")
+    # Migrate a table created before `origin` existed, rather than dropping it
+    # and losing work already paid for.
+    columns = {r[1] for r in connection.execute(
+        "PRAGMA table_info(content_classification)")}
+    if "origin" not in columns:
+        connection.execute(
+            "ALTER TABLE content_classification ADD COLUMN origin TEXT")
+    connection.commit()
+
+
+def targets(connection: sqlite3.Connection, scope: str, limit: int | None):
+    """Documents to classify, with their first two pages of text."""
+    where = {
+        "demoted": "WHERE c.relates_to IS NOT NULL AND c.relates_to != ''",
+        "all": "WHERE c.folder != '_Excluded'",
+    }[scope]
+
+    rows = connection.execute(f"""
+        SELECT DISTINCT d.sha256, c.title, c.relates_to
+        FROM classified c
+        JOIN downloads d ON d.row_key = c.row_key
+        {where}
+          AND d.sha256 NOT IN (SELECT sha256 FROM content_classification)
+    """).fetchall()
+    return rows[:limit] if limit else rows
+
+
+def page_text_for(connection: sqlite3.Connection, sha: str) -> str:
+    rows = connection.execute(
+        "SELECT text FROM pages WHERE sha256 = ? AND page_no <= 2 ORDER BY page_no",
+        (sha,)).fetchall()
+    return "\n".join(r[0] or "" for r in rows).strip()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--sample", type=int)
+    parser.add_argument("--demoted", action="store_true")
+    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--report", action="store_true")
+    args = parser.parse_args()
+
+    connection = sqlite3.connect(DB, timeout=30)
+    init_db(connection)
+
+    if args.report:
+        for row in connection.execute("""
+            SELECT kind, COUNT(*) n,
+                   SUM(CASE WHEN origin='internal' THEN 1 ELSE 0 END) internal
+            FROM content_classification WHERE error IS NULL
+            GROUP BY kind ORDER BY n DESC"""):
+            print(f"  {row[0] or '(none)':26} {row[1]:>6,}  "
+                  f"internal={row[2] or 0:,}  external={row[1]-(row[2] or 0):,}")
+        print()
+        for row in connection.execute("""
+            SELECT relationship, COUNT(*) n FROM content_classification
+            WHERE error IS NULL GROUP BY relationship ORDER BY n DESC"""):
+            print(f"  {row[0] or '(none)':26} {row[1]:>6,}")
+        connection.close()
+        return
+
+    scope = "all" if args.all else "demoted"
+    rows = targets(connection, scope, args.sample)
+    if not rows:
+        print("Nothing to classify.")
+        connection.close()
+        return
+
+    print(f"Reading {len(rows):,} documents ({scope})\n")
+
+    # Read every page up front, on THIS thread. A SQLite connection cannot be
+    # used from more than one thread, and the workers only need to make HTTP
+    # calls - there is no reason for them to touch the database at all.
+    print("  loading page text...")
+    documents = [(sha, page_text_for(connection, sha)) for sha, _, _ in rows]
+
+    refresh_token()
+
+    def work(document):
+        sha, text = document
+        if not text:
+            return sha, None, "no extracted text"
+        parsed, _, _, error = ask(wrangler_token(), build_prompt(text))
+        return sha, parsed, error
+
+    done = failed = 0
+    progress = tqdm(total=len(rows), unit="doc", ncols=80)
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        futures = [pool.submit(work, d) for d in documents]
+        for future in as_completed(futures):
+            sha, parsed, error = future.result()
+            if error or not parsed:
+                connection.execute(
+                    "INSERT OR REPLACE INTO content_classification "
+                    "(sha256, error) VALUES (?, ?)", (sha, error or "no reply"))
+                failed += 1
+            else:
+                kind = parsed.get("kind")
+                relationship = parsed.get("relationship")
+                origin = str(parsed.get("origin") or "").lower().strip()
+                connection.execute("""
+                    INSERT OR REPLACE INTO content_classification
+                    (sha256, kind, origin, subject, responds_to,
+                     relationship, submitter, confidence, error)
+                    VALUES (?,?,?,?,?,?,?,?,NULL)""", (
+                    sha,
+                    kind if kind in VALID_KINDS else None,
+                    origin if origin in ("internal", "external") else None,
+                    (parsed.get("subject") or None),
+                    (parsed.get("responds_to") or None),
+                    relationship if relationship in VALID_RELATIONSHIPS else None,
+                    (parsed.get("submitter") or None),
+                    parsed.get("confidence"),
+                ))
+                done += 1
+            connection.commit()
+            progress.update(1)
+            progress.set_postfix(ok=done, fail=failed, refresh=False)
+    progress.close()
+
+    print(f"\nClassified {done:,}  |  failed {failed:,}")
+    connection.close()
+
+
+if __name__ == "__main__":
+    main()

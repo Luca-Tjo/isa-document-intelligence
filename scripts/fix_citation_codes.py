@@ -193,44 +193,262 @@ def plan(data: dict, impact: dict) -> None:
         print(f"    {code:26} {n:>4} files")
 
 
+def gather_review_detail(connection: sqlite3.Connection, data: dict) -> dict:
+    """
+    Add what a person needs to JUDGE each file: a link to open it, and the
+    sentence in which the code appears.
+
+    Luca's point, and it is right: a document that MENTIONS a code is not
+    necessarily ABOUT that document. Seeing the surrounding sentence is the
+    difference between "comments on the draft regulations" and a passing
+    reference in a footnote.
+    """
+    keys = [entry["row_key"] for entry in data["demote"]]
+    if not keys:
+        return data
+    placeholders = ",".join("?" * len(keys))
+
+    paths = {}
+    for row_key, sha, local_path, ext in connection.execute(f"""
+        SELECT c.row_key, d.sha256, b.local_path, b.ext
+        FROM classified c
+        JOIN downloads d ON d.row_key = c.row_key
+        LEFT JOIN blobs b ON b.sha256 = d.sha256
+        WHERE c.row_key IN ({placeholders})""", keys):
+        paths[row_key] = (sha, local_path, ext)
+
+    # Page 1 carries the citation in every case examined.
+    shas = [v[0] for v in paths.values() if v[0]]
+    page_text = {}
+    if shas:
+        sha_placeholders = ",".join("?" * len(shas))
+        for sha, text in connection.execute(
+                f"SELECT sha256, text FROM pages WHERE page_no = 1 "
+                f"AND sha256 IN ({sha_placeholders})", shas):
+            page_text[sha] = text or ""
+
+    for entry in data["demote"]:
+        sha, local_path, ext = paths.get(entry["row_key"], (None, None, None))
+        entry["sha"] = sha
+        entry["ext"] = ext
+        path = (local_path or "").replace("\\", "/")
+        if path.startswith("data/"):
+            path = path[len("data/"):]      # the page sits inside data/
+        entry["path"] = path
+
+        text = " ".join(page_text.get(sha, "").split())
+        entry["context"] = ""
+        if text and entry["code"]:
+            # Match the code however it is punctuated in the running text.
+            pattern = re.escape(entry["code"]).replace(r"/", r"\s*/\s*")
+            found = re.search(pattern, text, re.IGNORECASE)
+            if found:
+                start = max(0, found.start() - 150)
+                entry["context"] = text[start:found.end() + 150]
+            else:
+                entry["context"] = text[:260]
+
+    # The files that KEPT each code - the genuine documents, for comparison.
+    codes = sorted({entry["code"] for entry in data["demote"]})
+    genuine = {}
+    if codes:
+        code_placeholders = ",".join("?" * len(codes))
+        for code, title, language, source, local_path in connection.execute(f"""
+            SELECT c.canonical_code, c.title, c.language, c.identity_source,
+                   b.local_path
+            FROM classified c
+            LEFT JOIN downloads d ON d.row_key = c.row_key
+            LEFT JOIN blobs b ON b.sha256 = d.sha256
+            WHERE c.canonical_code IN ({code_placeholders})
+              AND c.identity_source IN ('catalogue', 'filename_code')""", codes):
+            path = (local_path or "").replace("\\", "/")
+            if path.startswith("data/"):
+                path = path[len("data/"):]
+            genuine.setdefault(code, []).append(
+                {"title": title, "language": language, "source": source,
+                 "path": path})
+
+    data["genuine"] = genuine
+    return data
+
+
 def write_review(data: dict) -> None:
     from collections import defaultdict
     groups = defaultdict(list)
     for entry in data["demote"]:
         groups[entry["code"]].append(entry)
 
+    genuine = data.get("genuine", {})
+    esc = html.escape
+
     parts = ["""<meta charset="utf-8"><title>Citation-code review</title>
 <style>
-body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:2rem;max-width:1100px}
-h1{font-size:1.4rem} h2{font-size:1rem;margin:1.6rem 0 .4rem;
-  border-bottom:2px solid #ddd;padding-bottom:.2rem}
-table{border-collapse:collapse;width:100%} td{padding:.3rem .6rem;
-  border-bottom:1px solid #eee;vertical-align:top}
-.n{color:#888;font-variant-numeric:tabular-nums;width:3rem;text-align:right}
-.t{font-family:ui-monospace,monospace;font-size:.85rem}
-.s{color:#888;font-size:.8rem}
-.sum{background:#f6f6f6;padding:1rem;border-radius:6px;margin-bottom:1rem}
+body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:1.5rem 2rem;max-width:1180px}
+h1{font-size:1.35rem;margin:0 0 .5rem}
+.sum{background:#f4f6f8;padding:1rem 1.2rem;border-radius:8px;margin-bottom:1rem}
+.bar{position:sticky;top:0;background:#fff;padding:.7rem 0;border-bottom:2px solid #ddd;
+  z-index:9;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+button{font:inherit;padding:.32rem .7rem;border:1px solid #bbb;background:#fff;
+  border-radius:5px;cursor:pointer}
+button:hover{background:#f0f0f0}
+h2{font-size:1.02rem;margin:1.8rem 0 .3rem;border-bottom:2px solid #ddd;padding-bottom:.25rem}
+.real{background:#eef7ee;border-left:3px solid #4a4;padding:.5rem .8rem;margin:.4rem 0 .7rem;
+  font-size:.86rem;border-radius:0 5px 5px 0}
+.row{border-bottom:1px solid #eee;padding:.55rem .2rem;display:grid;
+  grid-template-columns:2.2rem 1fr auto;gap:.6rem;align-items:start}
+.row.mk-real{background:#eef7ee} .row.mk-unrel{background:#fdf0f0} .row.mk-note{background:#fffbe8}
+.lang{color:#777;font-size:.78rem;text-transform:uppercase;padding-top:.15rem}
+.name{font-family:ui-monospace,monospace;font-size:.86rem;word-break:break-word}
+.name a{color:#0645ad;text-decoration:none} .name a:hover{text-decoration:underline}
+.ctx{color:#555;font-size:.82rem;margin-top:.25rem;line-height:1.45;
+  border-left:2px solid #e0e0e0;padding-left:.6rem}
+.ctx b{background:#ffe9a8;font-weight:600;padding:0 .1rem}
+.acts{display:flex;gap:.3rem;white-space:nowrap}
+.acts button{font-size:.76rem;padding:.2rem .45rem}
+.on{background:#333;color:#fff;border-color:#333}
+.src{color:#999;font-size:.74rem}
+.count{color:#888;font-weight:400}
 </style>"""]
-    parts.append(f"<h1>Files that would lose a document code</h1>")
-    parts.append(f"<div class=sum><b>{len(data['demote']):,} files</b> across "
-                 f"<b>{len(groups):,} codes</b>. Each keeps the code as "
-                 f"<code>relates_to</code> &mdash; nothing is deleted. "
-                 f"The heading is the code being wrongly claimed; the rows are "
-                 f"the files claiming it.</div>")
+
+    parts.append("<h1>Files that lost a document code</h1>")
+    parts.append(
+        f"<div class=sum><b>{len(data['demote']):,} files</b> across "
+        f"<b>{len(groups):,} codes</b>. Each kept its code as "
+        f"<code>relates_to</code> &mdash; nothing was deleted.<br>"
+        "The <b>green box</b> is the genuine document for that code. The rows "
+        "beneath are the files that were claiming it.<br>"
+        "Click a filename to open the actual file. The quoted text shows "
+        "<b>where the code appears</b> in it &mdash; that is what tells you "
+        "whether the file is <i>about</i> the document or merely mentions it."
+        "</div>")
+
+    parts.append("<div class=bar>"
+                 "<b>Mark anything wrong:</b>"
+                 "<span class=src>&nbsp;IS THE DOC = wrongly demoted &nbsp;&middot;&nbsp; "
+                 "NOT RELATED = not about this document either</span>"
+                 "<span style='flex:1'></span>"
+                 "<button id=export>Export feedback</button>"
+                 "<button id=clear>Clear</button>"
+                 "<span id=tally class=src></span></div>")
 
     for code, entries in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        parts.append(f"<h2>{html.escape(code)} "
-                     f"<span class=s>&mdash; {len(entries)} files</span></h2><table>")
-        for entry in sorted(entries, key=lambda e: e["title"] or ""):
+        parts.append(f"<h2>{esc(code)} <span class=count>&mdash; "
+                     f"{len(entries)} files claiming this code</span></h2>")
+
+        real = genuine.get(code, [])
+        if real:
+            links = " &nbsp; ".join(
+                f"<a href=\"{esc(r['path'])}\" target=_blank>"
+                f"{esc((r['language'] or '?').upper())}</a>" if r["path"]
+                else esc((r["language"] or "?").upper())
+                for r in sorted(real, key=lambda r: r["language"] or "z"))
+            parts.append(f"<div class=real><b>Genuine document:</b> "
+                         f"{esc(real[0]['title'] or '')[:80]} "
+                         f"<span class=src>({real[0]['source']})</span><br>"
+                         f"open: {links}</div>")
+
+        for entry in sorted(entries, key=lambda e: (e["title"] or "").lower()):
+            key = f"{code}|{entry['title']}"
+            name = esc((entry["title"] or "")[:96])
+            link = (f"<a href=\"{esc(entry['path'])}\" target=_blank>{name}</a>"
+                    if entry.get("path") else name)
+
+            context = esc(entry.get("context") or "")
+            if context and entry["code"]:
+                context = re.sub(
+                    f"({re.escape(esc(entry['code']))})", r"<b>\1</b>",
+                    context, flags=re.IGNORECASE)
+            context = f"<div class=ctx>&hellip;{context}&hellip;</div>" if context else ""
+
             parts.append(
-                f"<tr><td class=n>{html.escape(entry['language'] or '?')}</td>"
-                f"<td class=t>{html.escape((entry['title'] or '')[:90])}</td>"
-                f"<td class=s>{html.escape(entry['source'] or '')}</td></tr>")
-        parts.append("</table>")
+                f"<div class=row data-k=\"{esc(key)}\">"
+                f"<div class=lang>{esc(entry['language'] or '?')}</div>"
+                f"<div><div class=name>{link}</div>{context}</div>"
+                f"<div class=acts>"
+                f"<button data-a=real>is the doc</button>"
+                f"<button data-a=unrel>not related</button>"
+                f"<button data-a=note>note</button>"
+                f"</div></div>")
+
+    parts.append("""
+<script>
+// Feedback lives in the browser's local storage, so it survives closing the
+// page. Nothing is sent anywhere; "Export feedback" writes a file.
+const marks = JSON.parse(localStorage.getItem('isaCiteMarks') || '{}');
+
+function paint(row){
+  const m = marks[row.dataset.k];
+  row.className = 'row' + (m ? ' mk-' + (m.a === 'note' ? 'note' : m.a) : '');
+  row.querySelectorAll('.acts button').forEach(b =>
+    b.classList.toggle('on', !!m && m.a === b.dataset.a));
+  let existing = row.querySelector('.usernote');
+  if (m && m.text) {
+    if (!existing) {
+      existing = document.createElement('div');
+      existing.className = 'usernote ctx';
+      row.children[1].appendChild(existing);
+    }
+    existing.textContent = 'Your note: ' + m.text;
+  } else if (existing) existing.remove();
+}
+
+function tally(){
+  const n = Object.keys(marks).length;
+  document.getElementById('tally').textContent = n ? n + ' marked' : '';
+}
+
+document.querySelectorAll('.row').forEach(row => {
+  row.querySelectorAll('.acts button').forEach(button => {
+    button.onclick = () => {
+      const key = row.dataset.k, action = button.dataset.a;
+      if (action === 'note') {
+        const text = prompt('Note for this file:', (marks[key] || {}).text || '');
+        if (text === null) return;
+        if (text.trim()) marks[key] = {a: 'note', text: text.trim()};
+        else delete marks[key];
+      } else if (marks[key] && marks[key].a === action) {
+        delete marks[key];                       // clicking again clears it
+      } else {
+        marks[key] = {a: action};
+      }
+      localStorage.setItem('isaCiteMarks', JSON.stringify(marks));
+      paint(row); tally();
+    };
+  });
+  paint(row);
+});
+tally();
+
+document.getElementById('clear').onclick = () => {
+  if (!Object.keys(marks).length) { alert('Nothing marked yet.'); return; }
+  if (!confirm('Clear all marks? There is no undo.')) return;
+  for (const k of Object.keys(marks)) delete marks[k];
+  localStorage.removeItem('isaCiteMarks');
+  document.querySelectorAll('.row').forEach(paint); tally();
+};
+
+document.getElementById('export').onclick = () => {
+  const entries = Object.entries(marks);
+  if (!entries.length) { alert('Nothing marked yet.'); return; }
+  const lines = ['ISA citation-code review', new Date().toISOString().slice(0,10), ''];
+  const label = {real: 'IS THE DOCUMENT', unrel: 'NOT RELATED', note: 'NOTE'};
+  for (const [key, m] of entries) {
+    const [code, title] = key.split('|');
+    lines.push(`${label[m.a]}  ${code}  <-  ${title}`);
+    if (m.text) lines.push(`    ${m.text}`);
+  }
+  const blob = new Blob([lines.join('\\n')], {type: 'text/plain'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'isa-citation-feedback.txt';
+  a.click();
+};
+</script>""")
 
     REVIEW.write_text("\n".join(parts), encoding="utf-8")
     print(f"Wrote {REVIEW}")
     print(f"  {len(data['demote']):,} files across {len(groups):,} codes")
+    print(f"  genuine documents shown for {len(genuine):,} of them")
 
 
 def apply_changes(connection: sqlite3.Connection, demote: list[dict]) -> None:
