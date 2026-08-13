@@ -657,6 +657,40 @@ in `cms_posts`, including `ISBA/26/LTC/3`.
 The page layout is also a good model for the browser in steps 8-9: the code as
 the heading, the title beneath it, and a row of language links.
 
+**HARVESTED 2026-08-13** — `scripts/harvest_session_pages.py`, all 31 sessions,
+strictly sequential with a 2-second pause, no failures. 9,490 file links, 1,717
+codes. Tab ids are `overview`, `assembly`, `council`, `finance`, `technical`
+(= LTC), `statements`, `intersessional`.
+
+**What the cross-reference proved:**
+
+| | |
+|---|---|
+| Our codes AGREEING with ISA | **8,300** |
+| Disagreeing | 1,531 |
+| We had no code, ISA supplies one | 22 |
+
+The 1,531 disagreements are mostly **cosmetic, and several favour us**:
+`ISBA/21/C/19` against ISA's `ISBA/21/C/19*` (a footnote marker),
+`ISBA/20/A/INF.1` against `ISBA/20/A/INF/1` (punctuation), `ISBA/26/C/L.2`
+against `ISBA/26/C/L.2 Markup`, and joint documents where ISA prints both codes
+(`ISBA/4/C/6 – ISBA/4/A/10`). Ours resolves sessionless codes ISA leaves bare —
+we say `ISBA/1/A/6` where the page says `ISBA/A/6`. **Do not blindly overwrite
+our codes with ISA's**; treat differences case by case.
+
+**It found 7 more wrongly-demoted files** — `isba-17c` and its variants, listed
+by ISA as session documents. Restored. 21 files restored in total today
+(14 by the filename guard, 7 by the session pages); 746 remain correctly demoted.
+
+**STILL TO DO: the Statements tab uses different markup.** The document tabs use
+`views-row` blocks; Statements uses a Bootstrap **accordion** grouped by agenda
+item, with a `<ul>` of links inside each `accordion-body`, and an `<h3>` naming
+the organ. Luca asked for a Statements folder per session, so this needs its own
+parser. `General` and `Intersessional` likewise remain uncaptured.
+
+**Luca's per-session folders**, confirmed 2026-08-13: General, Assembly, Council,
+Finance Committee, Legal and Technical Commission, Statements.
+
 ## Decisions from 2026-08-13
 
 **Chatbot scope: coded session documents only, FOR NOW.** Luca: "some documents
