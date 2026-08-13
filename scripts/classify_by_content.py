@@ -51,6 +51,8 @@ from pathlib import Path
 from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from urllib.parse import unquote
+
 from ai_enrich import MAX_CHARS, ask, refresh_token, wrangler_token
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -98,6 +100,7 @@ The file is named: {filename}
 {known}
 
 {{
+  "kind": one of the kind values listed below,
   "origin": "internal" if the AUTHORITY itself produced this document, or
             "external" if it came from outside the Authority,
   "subject": a short phrase, at most 12 words, saying what it is about,
@@ -163,6 +166,12 @@ VALID_KINDS = {k for k, _ in KINDS}
 VALID_RELATIONSHIPS = {r for r, _ in RELATIONSHIPS}
 
 
+def url_key(url: str) -> str:
+    """Last path segment, decoded and lowercased — how our URLs match ISA's."""
+    name = (url or "").split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+    return unquote(name).lower()
+
+
 def init_db(connection: sqlite3.Connection) -> None:
     connection.execute("""
         CREATE TABLE IF NOT EXISTS content_classification (
@@ -194,10 +203,11 @@ def targets(connection: sqlite3.Connection, scope: str, limit: int | None):
         "all": "WHERE c.folder != '_Excluded'",
     }[scope]
 
+    # A code from the catalogue or the filename PROVES the Authority published
+    # the document; a code read from body text proves nothing. ISA's own session
+    # pages are the strongest evidence of all — they simply state the answer.
     rows = connection.execute(f"""
-        SELECT d.sha256, c.title,
-               -- A code from the catalogue or the filename PROVES the Authority
-               -- published it; a code read from body text proves nothing.
+        SELECT d.sha256, c.title, d.url,
                MAX(CASE WHEN c.identity_source IN ('catalogue', 'filename_code')
                         THEN c.canonical_code END) AS trusted_code
         FROM classified c
@@ -206,7 +216,20 @@ def targets(connection: sqlite3.Connection, scope: str, limit: int | None):
           AND d.sha256 NOT IN (SELECT sha256 FROM content_classification)
         GROUP BY d.sha256
     """).fetchall()
-    return rows[:limit] if limit else rows
+
+    # ISA's session pages, matched on filename. Done here rather than in SQL:
+    # the URLs need decoding and last-segment extraction, which SQLite cannot
+    # do without a user-defined function.
+    site = {}
+    for code, organ, file_url in connection.execute(
+            "SELECT code, organ, file_url FROM session_page_documents"):
+        site[url_key(file_url)] = (code, organ)
+
+    out = []
+    for sha, title, url, trusted_code in rows:
+        site_code, site_organ = site.get(url_key(url), (None, None))
+        out.append((sha, title, trusted_code or site_code, site_organ))
+    return out[:limit] if limit else out
 
 
 def page_text_for(connection: sqlite3.Connection, sha: str) -> str:
@@ -279,18 +302,18 @@ def main() -> None:
     # used from more than one thread, and the workers only need to make HTTP
     # calls - there is no reason for them to touch the database at all.
     print("  loading page text...")
-    documents = [(sha, title, code, page_text_for(connection, sha))
-                 for sha, title, code in rows]
+    documents = [(sha, title, code, organ, page_text_for(connection, sha))
+                 for sha, title, code, organ in rows]
 
     refresh_token()
 
     def work(document):
-        sha, title, known_code, text = document
+        sha, title, known_code, organ, text = document
         if not text:
-            return sha, None, 0, 0, "no extracted text"
+            return sha, known_code, None, 0, 0, "no extracted text"
         parsed, tokens_in, tokens_out, error = ask(
             wrangler_token(), build_prompt(text, title, known_code))
-        return sha, parsed, tokens_in, tokens_out, error
+        return sha, known_code, parsed, tokens_in, tokens_out, error
 
     done = failed = 0
     total_in = total_out = 0
@@ -298,7 +321,7 @@ def main() -> None:
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = [pool.submit(work, d) for d in documents]
         for future in as_completed(futures):
-            sha, parsed, tokens_in, tokens_out, error = future.result()
+            sha, known_code, parsed, tokens_in, tokens_out, error = future.result()
             total_in += tokens_in
             total_out += tokens_out
             if error or not parsed:
@@ -310,6 +333,26 @@ def main() -> None:
                 kind = parsed.get("kind")
                 relationship = parsed.get("relationship")
                 origin = str(parsed.get("origin") or "").lower().strip()
+
+                # WHAT IS ALREADY KNOWN WINS.
+                #
+                # Luca: "for those ~9800 documents use what is already there as
+                # default". If ISA's catalogue, the filename, or ISA's own
+                # session page says this is a published ISA document, that is
+                # settled and the model does not get a vote. It is still asked,
+                # because its SUBJECT is what the new folder tree is built from
+                # — but it cannot contradict the record.
+                if known_code:
+                    origin = "internal"
+                    if kind not in ("official_document", "workshop_report",
+                                    "technical_study", "environmental_document"):
+                        kind = "official_document"
+                    # A published ISA document is not a comment on anything.
+                    if relationship in ("comments_on", "proposes_amendment_to"):
+                        relationship = "mentions_only"
+                    submitter_override = None
+                else:
+                    submitter_override = parsed.get("submitter") or None
                 connection.execute("""
                     INSERT OR REPLACE INTO content_classification
                     (sha256, kind, origin, subject, responds_to,
@@ -319,9 +362,9 @@ def main() -> None:
                     kind if kind in VALID_KINDS else None,
                     origin if origin in ("internal", "external") else None,
                     (parsed.get("subject") or None),
-                    (parsed.get("responds_to") or None),
+                    (None if known_code else (parsed.get("responds_to") or None)),
                     relationship if relationship in VALID_RELATIONSHIPS else None,
-                    (parsed.get("submitter") or None),
+                    submitter_override,
                     parsed.get("confidence"),
                 ))
                 done += 1
