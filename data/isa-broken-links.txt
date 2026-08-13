@@ -1,0 +1,184 @@
+ISA session pages: broken document links
+Found 2026-08-13 by the ISA Document Intelligence crawler
+
+45 files are linked from session pages but return HTTP 404.
+
+Session 22  |  Statements/Assembly
+  Agenda Item 8: Annual Report of the Secretary-General – Antigua and Barbuda
+  https://www.isa.org.jm/wp-content/uploads/2022/06/antigua.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 8: Annual Report of the Secretary-General – China
+  https://www.isa.org.jm/wp-content/uploads/2022/06/china-en.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 8: Annual Report of the Secretary-General – Commonwealth
+  https://www.isa.org.jm/wp-content/uploads/2022/06/commonwealth.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 8: Annual Report of the Secretary-General – Czech Republic
+  https://www.isa.org.jm/wp-content/uploads/2022/06/czech_0.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 8: Annual Report of the Secretary-General – Fish Reef Project
+  https://www.isa.org.jm/wp-content/uploads/2022/06/ffp.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 8: Annual Report of the Secretary-General – Greenpeace
+  https://www.isa.org.jm/wp-content/uploads/2022/06/commonwealth_0.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 9: Consideration of the Interim Report of the Review Committee – Cameroon
+  https://www.isa.org.jm/wp-content/uploads/2022/06/cameroon_0.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 9: Consideration of the Interim Report of the Review Committee – Commonwealth Secretariat
+  https://www.isa.org.jm/wp-content/uploads/2022/06/commonwealth_1.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 9: Consideration of the Interim Report of the Review Committee – DSCC
+  https://www.isa.org.jm/wp-content/uploads/2022/06/dscc_0.pdf
+
+Session 22  |  Statements/Assembly
+  Agenda Item 9: Consideration of the Interim Report of the Review Committee – Fiji
+  https://www.isa.org.jm/wp-content/uploads/2022/06/fj.pdf
+
+Session 22  |  Statements/Council
+  Agenda Item 10: Report of the Chairman of the LTC – Commonwealth Secretariat
+  https://www.isa.org.jm/wp-content/uploads/2022/06/commonwealthsec.pdf
+
+Session 22  |  Statements/Council
+  Agenda Item 10: Report of the Chairman of the LTC – Greenpeace
+  https://www.isa.org.jm/wp-content/uploads/2022/06/greenpeace_0.pdf
+
+Session 22  |  Statements/Council
+  Agenda Item 13: Draft regulations for exploitation of mineral resources in the Area – Greenpeace
+  https://www.isa.org.jm/wp-content/uploads/2022/06/greenpeace_1.pdf
+
+Session 22  |  Statements/Council
+  Agenda Item 13: Draft regulations for exploitation of mineral resources in the Area – Interoceanmetal Joint Organization
+  https://www.isa.org.jm/wp-content/uploads/2022/06/iom_0.pdf
+
+Session 22  |  Statements/Council
+  Agenda Item 19: Cooperation with international organisations – International Hydrographic Organization
+  https://www.isa.org.jm/wp-content/uploads/2022/06/iho.pdf
+
+Session 22  |  Statements/Council
+  Agenda Item 19: Cooperation with international organisations – WWF International
+  https://www.isa.org.jm/wp-content/uploads/2022/06/en_0.pdf
+
+Session 22  |  Statements/Council
+  Agenda Item 3: Election of the President – Czech Republic
+  https://www.isa.org.jm/wp-content/uploads/2022/06/czech.pdf
+
+Session 26  |  Statements/Assembly
+  Written Statements on Item 9 – China
+  https://www.isa.org.jm/wp-content/uploads/2022/06/Statement%20on%20the%20Action%20plan.pdf
+
+Session 26  |  Statements/Council
+  Written Statements on Item 10 – Spain
+  https://www.isa.org.jm/wp-content/uploads/2022/06/Tema_10bis_Declaraci%C3%B3n_Espa%C3%B1a.pdf
+
+Session 26  |  Statements/Council
+  Written Statements on Item 12 – Germany (Roadmap – Revised)
+  https://www.isa.org.jm/wp-content/uploads/2022/06/211208%20GER-Statement_on_revised_Roadmap_item_12.pdf
+
+Session 26  |  Statements/Council
+  Written Statements on Item 12 – Jamaica
+  https://www.isa.org.jm/wp-content/uploads/2022/06/Talking_points_on%20RoadMap_Jamaica_Item12.pdf
+
+Session 26  |  Statements/Council
+  Written Statements on Item 12 – Spain
+  https://www.isa.org.jm/wp-content/uploads/2022/06/Tema_12_Declaraci%C3%B3n_Espa%C3%B1a.pdf
+
+Session 26  |  Statements/Council
+  Written Statements on Item 13 – Belgium
+  https://www.isa.org.jm/wp-content/uploads/2022/06/Belgium_Item%2013.pdf
+
+Session 26  |  Statements/Council
+  Written Statements on Item 13 – Spain
+  https://www.isa.org.jm/wp-content/uploads/2022/06/Tema_13_BIS_Declaraci%C3%B3n_Espa%C3%B1a.pdf
+
+Session 26  |  Statements/Council
+  Written Statements on Item 14 – Italy
+  https://www.isa.org.jm/wp-content/uploads/2022/06/Italy_Item%2014_ISBA26C39.pdf
+
+Session 26  |  Statements/Council
+  Written Statements on Item 6 – Germany
+  https://www.isa.org.jm/wp-content/uploads/2022/06/211206_GER%20Statement_Item_6.pdf
+
+Session 27  |  Statements/Assembly
+  Commemoration of the fortieth anniversary of the adoption and opening for signature of the Convention – Antigua and Barbuda
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Antigua%20and%20Barbuda.pdf
+
+Session 27  |  Statements/Assembly
+  Commemoration of the fortieth anniversary of the adoption and opening for signature of the Convention – Jamaica
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Jamaica-Draft%20Remarks%20by%20Minister%20Johnson%20Smith%20at%20ISA%20Special%20Commemorative%20Session%20Montego%20Bay%20Convention-Aug%202022%20(1).pdf
+
+Session 27  |  Statements/Assembly
+  Written Statements on item 19 – The Ocean Foundation
+  https://www.isa.org.jm/wp-content/uploads/2022/12/The%20Ocean%20Foundation%2C%20Agenda%20Item%2019_.pdf
+
+Session 27  |  Statements/Assembly
+  Written Statements on item 9 – African Group
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Rev-AG%20Statement%20on%20SG%20Report.pdf
+
+Session 27  |  Statements/Assembly
+  Written Statements on item 9 – Philippines
+  https://www.isa.org.jm/wp-content/uploads/2022/12/PH%20Statement%20-%20ISA%20Assembly%20-%202022%20FINAL.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 11 – Deep-Ocean Stewardship Initiative
+  https://www.isa.org.jm/wp-content/uploads/2022/12/DOSI_Statement_25.07.2022_Item11Reg%2048bis.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 11 – France
+  https://www.isa.org.jm/wp-content/uploads/2022/12/D%C3%A9claration_Position_France.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 11 – France
+  https://www.isa.org.jm/wp-content/uploads/2022/12/France_d%C3%A9claration.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 11 – International Union for the Conservation of Nature and Natural Resources
+  https://www.isa.org.jm/wp-content/uploads/2022/12/IUCN_Intervention_220722_%20IWG_ENV_DR46ter.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 11 – Monaco
+  https://www.isa.org.jm/wp-content/uploads/2022/12/D%C3%A9claration_Monaco.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 11 – Spain
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Declaraci%C3%B3n_Espa%C3%B1a_1Nov-ENGLISH.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 11 – Spain
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Declaraci%C3%B3n_Espa%C3%B1a_31oct-ENGLISH.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 11 – The Ocean Foundation
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Marine_Environment_IWG_The%20Ocean_Foundation_Interventions.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 14 – Italy
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Italy_Statement_Item%2014_260722_0.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 14 – Spain
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Tema14_Declaraci%C3%B3n_Espa%C3%B1a.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on Item 18 – Spain
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Tema_18_Declaraci%C3%B3n_Espa%C3%B1a_0.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on item 1 – France
+  https://www.isa.org.jm/wp-content/uploads/2022/12/d%C3%A9claration_FR_au_nom_de_l%27UE_et_ses_EM.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on item 1 – Germany
+  https://www.isa.org.jm/wp-content/uploads/2022/12/221031_GER_Opening%20Statement_fin.pdf
+
+Session 27  |  Statements/Council
+  Written Statements on item 6 – Poland
+  https://www.isa.org.jm/wp-content/uploads/2022/12/Poland_statement_Item%206.pdf

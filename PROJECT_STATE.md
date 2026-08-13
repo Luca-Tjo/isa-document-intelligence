@@ -691,6 +691,28 @@ parser. `General` and `Intersessional` likewise remain uncaptured.
 **Luca's per-session folders**, confirmed 2026-08-13: General, Assembly, Council,
 Finance Committee, Legal and Technical Commission, Statements.
 
+**Statements harvested**: 1,058 files across the 9 sessions that have them, each
+with a real identity — "Item 8 – Ireland", "General Statements – Cyprus". 972 of
+the 1,017 distinct files were already held, most sitting in `Unsorted` or the
+submissions folder with no useful label.
+
+**The other 45 are DEAD LINKS ON ISA'S OWN SITE, not gaps in our corpus.** All
+45 return HTTP 404, verified with a browser user-agent, and the URLs we hold are
+byte-identical to the hrefs on the live page. 17 on session 22, 9 on session 26,
+19 on session 27. List written to `data/isa-broken-links.txt` and given to Luca
+for IT — the same route taken for the six publication pages returning HTTP 500.
+
+**This exposed a limit of the completeness check.** "Only 2 documents missing"
+was verified against ISA's `documents` post type, which lists coded session
+documents. Statements have no code and are absent from that catalogue, so the
+check was blind to them entirely. Any future completeness claim should say what
+it covered.
+
+**A 404 is not a struggling server.** `download_missing_statements.py` first
+counted 404s toward its stand-down rule and stopped after three files. Only 5xx
+and network errors indicate the site is in trouble; a 404 is a permanent fact
+about one file and the run should record it and carry on.
+
 ## Decisions from 2026-08-13
 
 **Chatbot scope: coded session documents only, FOR NOW.** Luca: "some documents
