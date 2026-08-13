@@ -341,6 +341,93 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
     (`idx 9`–`19` on page 13 of ISBA/3/A/5). The chunker's sliding window looks
     wrong for Chinese, which inflates the index with near-duplicates.
 
+11. ~~Document codes are worn by files that only CITE them.~~ **FIXED
+    2026-08-13. 767 files demoted, 8,884 passages removed from D1 (90,046 →
+    81,162). Verified: the contractors question now cites ISBA/16/LTC/3,
+    ISBA/11/A/4, ISBA/28/C/3 and ISBA/21/A/2 — genuine Secretary-General reports
+    — where it previously cited ISBA/23/C/12 for text belonging to the
+    Netherlands, the Republic of Korea and SJTU.** See
+    `scripts/fix_citation_codes.py`; the full list is in
+    `data/citation-code-review.html`. Diagnosis kept below.
+
+    **The rule took four guards, and every one came from a spot-check rather
+    than from reasoning ahead.** The first version demoted 1,137 files. Reading
+    a random 30 showed roughly a quarter were genuine documents:
+    `ISBA_29_FC_2` IS ISBA/29/FC/2, `ISBA_A_3 - CH` is the Chinese version of
+    ISBA/1/A/3, `sba24c7-s` is ISBA/24/C/7 mistyped — the filename parser simply
+    recognises a narrower set of spellings than ISA uses. A second sample caught
+    `2519506E` and `2519506F`: ISA names its OWN published documents by UN symbol
+    number with a language letter, and no stakeholder submission is ever named
+    that way. Guards 2 and 3 saved 242 and 128 files respectively.
+
+    **Do not "simplify" this to one test.** Each guard protects documents the
+    others do not.
+
+    `ISBA/25/C/WP.1` is currently the canonical code of **181 distinct files**.
+    Two are the draft regulations; the rest are comments on them from IUCN,
+    Italy, NORI, OceanCare, Portugal and the United States. `ISBA/30/C/CRP.1`
+    has 179, all Pew comments on individual draft regulations. 97 codes are held
+    by more than eight distinct files.
+
+    **Confirmed reaching answers.** Asked which contractors hold nodule
+    contracts, the chatbot cited `ISBA/23/C/12` page 3. The passages on that page
+    come from files named `Netherlands`, `ROK` and `SJTUEn` — a country's
+    submission quoted as the Authority's official document. This is the failure
+    the document-symbol fix was meant to prevent, reached by a different route.
+
+    **Cause.** The code is read from document text. A real ISA document prints
+    its symbol at the top; a comment letter has none, so the first ISBA code
+    anywhere in it wins — and in a comment that is always the document being
+    commented on. The Netherlands file reads "Further to the invitation by the
+    Secretariat (ISBA/23/C/12)" in paragraph 1. Restricting extraction to the
+    header fixed this for documents that HAVE a header symbol; it cannot help
+    where there is none.
+
+    Not ISA's doing: Luca confirmed their site lists comments separately from the
+    document. The genuine catalogue post for ISBA/25/C/WP.1 links exactly six
+    files, one per language.
+
+    **The discriminator, and why not a blanket rule.** A text-derived code that a
+    `catalogue`- or `filename_code`-sourced file ALREADY claims is a citation.
+    Measured: 1,137 files demoted, 133 kept. The 133 are `ISBA/1/A/1`,
+    `ISBA/1/A/5`, `ISBA/1/A/L.1/Rev.1/Corr.1` and the rest of the Session 1 and 2
+    founding documents recovered by OCR — the very documents whose absence Luca
+    caught by checking isa.org.jm. **Distrusting text-derived codes wholesale
+    would delete exactly those.**
+
+    **Preserve, do not clear.** The extracted code moves to a `relates_to`
+    column. It is wrong as an identity and correct as a relationship, and it is
+    the link needed for the folder structure requested on 2026-08-13.
+
+    **Cost, as applied.** 767 files across 636 blobs, 8,884 passages — 9.9% of
+    the 90,046 then in D1. Those documents stay fully browsable and
+    downloadable; they stop being quotable as the Authority's words. Which is
+    what Luca asked for: "the documents that should be used are just the
+    official documents not the comments on them."
+
+    **Still outstanding after this fix:**
+    - The 767 keep their `Sessions/` folder path. They are no longer
+      chatbot-eligible, but they sit in the wrong place until the restructure
+      files them under the document they comment on.
+    - `--purge-d1` must read the affected rows from `relates_to`, not by
+      recomputing the rule. `--apply` clears `canonical_code`, so recomputing
+      afterwards matches nothing and the purge silently does no work. It did
+      exactly that once before this was corrected.
+    - Answers can still cite a document with **no code at all** — two of the
+      eight citations in the verification run showed `(none)`, labelled only by
+      title. Worth deciding whether an uncoded document should be quotable.
+    - Language duplicates remain unfiltered: that same run quoted ISBA/17/A/2 in
+      Spanish and ISBA/19/A/2 in French to answer an English question. Known
+      problem 5.
+
+12. **The `isa_dr_document` harvest linked unrelated files.** Post 56282, titled
+    "Draft regulations on exploitation of mineral resources in the Area
+    (ISBA/25/C/WP.1)", links three files: `Finance-Committee_Opening-Remarks_MSG_JULY-2026.pdf`,
+    `MSG_Assembly_OpeningRemarks_27072026.pdf` and
+    `Closing-Remarks-MSG-Assembly-31072026.pdf` — 2026 opening remarks attached
+    to a 2019 draft-regulations post. Found in passing on 2026-08-13; the scale
+    across the other 140 `isa_dr_document` posts is unmeasured.
+
 ---
 
 ## How ISA organises its OWN site — align to this
@@ -468,6 +555,28 @@ Luca's answers to the two open questions:
 Grouping must be driven by reading document CONTENT. The current subject folders
 were built from filename and title patterns, which is why they are a mess. The
 full text of every document is already extracted and in `pages`.
+
+**REQUESTED 2026-08-13 — file comments WITH the document they comment on.**
+
+Luca: "it would be good to have the file structure like this. Document and
+comments on that specific document in the folder."
+
+    Sessions/Session-23/Council/ISBA-23-C-12/
+        ISBA/23/C/12                        the document itself, six languages
+        comments/
+            Netherlands, Republic of Korea, SJTU, ...
+
+This converges with the document-code contamination fix below, and the two
+should be built together. The wrongly-extracted code is exactly the link this
+structure needs: a file titled `Netherlands` carrying `ISBA/23/C/12` is wrong as
+an IDENTITY but correct as a RELATIONSHIP. So the fix must **preserve the
+extracted code in a `relates_to` column rather than discard it** — clearing it
+outright would destroy the information required to build what he has asked for.
+
+Note the ordering constraint: a comment filed inside the document's folder is
+still browse-only and must NOT become chatbot-eligible by virtue of sitting
+under `Sessions/`. Eligibility has to follow `relates_to` being empty, not the
+folder path, once this lands.
 
 **Feedback from the second review round, still to action:**
 
