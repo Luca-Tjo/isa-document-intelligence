@@ -713,6 +713,43 @@ counted 404s toward its stand-down rule and stopped after three files. Only 5xx
 and network errors indicate the site is in trouble; a 404 is a permanent fact
 about one file and the run should record it and carry on.
 
+## Content classification — complete 2026-08-14
+
+19,877 of 19,920 documents read and classified (99.8%). The 43 remaining are 40
+with no extractable text and 3 malformed replies.
+
+| kind | total | internal | external |
+|---|---|---|---|
+| official_document | 10,077 | 10,073 | 4 |
+| member_state_submission | 3,743 | 0 | 3,743 |
+| technical_study | 2,966 | 1,251 | 1,715 |
+| statement_or_speech | 1,475 | 216 | 1,259 |
+| stakeholder_comment | 981 | 0 | 981 |
+| workshop_report | 209 | 14 | 195 |
+| correspondence | 205 | 31 | 174 |
+
+Relationships: 13,074 `none`, 2,282 `proposes_amendment_to`, 1,972
+`mentions_only`, 1,788 `comments_on`, 413 `supersedes`, 348 `responds_to`.
+
+**1,972 `mentions_only` vindicates Luca's correction** — that many documents cite
+a code without being about it. Filing on the citation alone would have put all of
+them in the wrong folder. **1,984 have a genuine relationship AND a named code**,
+and those are the ones that belong beside the document they discuss.
+
+**Cost: about $5.68 against $5.51 approved** — roughly 3% over, because
+per-document tokens ran slightly above the 1,702 in / 66 out measured on the
+50-document sample.
+
+**KNOWN QUALITY PROBLEM: `technical_study` is being used as a catch-all**, and
+its origin is unreliable. 1,715 are marked external, which is implausible for a
+category that is normally ISA's own. Spot-checking shows why: `ISA-Technical-Study-32`
+— plainly ISA's own numbered Technical Study — is marked **external**, and a
+"Job description for Associate Marine Technology Officer" and a vendor document
+about "compliance and security in critical infrastructure" are both filed as
+technical studies. Do not build the Technical-Studies folder from this field
+without a second pass. The numbered series (Technical Study 1–33) should be
+matched by title against ISA's publications list instead.
+
 ## Decisions from 2026-08-13
 
 **Chatbot scope: coded session documents only, FOR NOW.** Luca: "some documents
