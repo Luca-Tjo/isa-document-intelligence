@@ -213,7 +213,12 @@ def targets(connection: sqlite3.Connection, scope: str, limit: int | None):
         FROM classified c
         JOIN downloads d ON d.row_key = c.row_key
         {where}
-          AND d.sha256 NOT IN (SELECT sha256 FROM content_classification)
+          -- Only SUCCESSFUL rows are skipped. A failure is recorded so it can
+          -- be seen and counted, but it must be retried on the next run;
+          -- excluding every row that exists would have silently abandoned the
+          -- 7,569 documents lost to connection exhaustion.
+          AND d.sha256 NOT IN (SELECT sha256 FROM content_classification
+                               WHERE error IS NULL)
         GROUP BY d.sha256
     """).fetchall()
 

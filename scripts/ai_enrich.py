@@ -164,13 +164,30 @@ def build_prompt(text: str, folders: list[str]) -> str:
     return PROMPT.format(folders=folder_list, text=text[:MAX_CHARS])
 
 
+# One pooled, keep-alive session for the whole process.
+#
+# A bare requests.post() opens a fresh TCP connection every call. Over thousands
+# of calls Windows exhausts its supply of outbound ports and starts refusing
+# them, so a run works for a while and then fails at a rising rate. A whole-corpus
+# classification run died exactly this way: 12,300 succeeded, then 7,569 failed
+# with "Max retries exceeded", the failure rate giving itself away by jumping
+# from 1.1 documents per second to 120 - instant failures, not work.
+#
+# This is the same fault the D1 uploader hit, and the reason scripts/d1.py
+# exists. Enrichment reached for requests.post directly and met it again.
+SESSION = requests.Session()
+SESSION.mount("https://", requests.adapters.HTTPAdapter(
+    pool_connections=8, pool_maxsize=8, max_retries=2))
+
+
 def ask(token: str, prompt: str, _retried: bool = False) -> tuple[dict | None, int, int, str | None]:
     """Returns (parsed, input_tokens, output_tokens, error)."""
     url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/run/{MODEL}"
     try:
-        response = requests.post(
+        response = SESSION.post(
             url,
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {token}",
+                     "Connection": "keep-alive"},
             json={"messages": [{"role": "user", "content": prompt}],
                   "max_tokens": 300, "temperature": 0.1},
             timeout=120,
