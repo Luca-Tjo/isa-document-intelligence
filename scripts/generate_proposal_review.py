@@ -61,7 +61,7 @@ rows = connection.execute("""
     SELECT c.folder AS old_folder, fp.folder AS new_folder, fp.why,
            c.document_group, c.display_label, c.title, c.canonical_code,
            c.language, c.publication_date, c.ext, c.identity_source,
-           b.local_path
+           b.local_path, d.sha256
     FROM folder_proposal fp
     JOIN classified c ON c.row_key = fp.row_key
     LEFT JOIN downloads d ON d.row_key = c.row_key
@@ -69,10 +69,25 @@ rows = connection.execute("""
     WHERE fp.folder != '_Excluded'
 """).fetchall()
 
+# A byte-identical file can carry a code on one row and none on another - the
+# same re-upload pattern build_folders.py already resolves for FOLDER
+# placement (ISBA/1/A/1's two uploads), but this page's document-card grouping
+# used a different, older key that never learned about it. Three rows of one
+# credentials document - two coded ISBA/3/A/8, one not - landed in the right
+# folder together but still showed as separate cards, because the uncoded
+# rows fell back to document_group/title instead of the code their identical
+# sibling carries. Resolve the code per sha256 BEFORE grouping, the same
+# direction of fix, applied here to display rather than to folders.
+code_by_sha: dict[str, str] = {}
+for row in rows:
+    if row["sha256"] and row["canonical_code"] and row["sha256"] not in code_by_sha:
+        code_by_sha[row["sha256"]] = row["canonical_code"]
+
 # --- collapse files into documents, grouped by the NEW folder ---------------
 groups: dict[tuple[str, str], dict] = {}
 for row in rows:
-    key = (row["new_folder"], row["canonical_code"] or row["document_group"] or row["title"])
+    resolved_code = row["canonical_code"] or code_by_sha.get(row["sha256"])
+    key = (row["new_folder"], resolved_code or row["document_group"] or row["title"])
     entry = groups.setdefault(key, {
         "folder": row["new_folder"],
         "old_folder": row["old_folder"],
@@ -341,7 +356,11 @@ function drawList() {
       const note = notes[key];
       const whyLabel = WHY[d.w] || d.w;
       const unsure = d.w === 'unmatched' || d.w === 'none';
-      const title = escapeHtml(d.t).replace(/^(Draft [Dd]ecision|[Dd]ecision)\\b/, '<b>$1</b>');
+      // Bold "Decision" - but titles here read "ISBA/3/A/8 – Decision of
+      // the Assembly...", code first, so anchoring to the very start of the
+      // string (as the plain review page does) never matched. Match at the
+      // start OR right after the code/label separator instead.
+      const title = escapeHtml(d.t).replace(/(^|\\u2013\\s*)(Draft [Dd]ecision|[Dd]ecision)\\b/, '$1<b>$2</b>');
       return `<div class="doc">
         <div class="dt">${title}</div>
         <div class="dmeta">

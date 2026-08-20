@@ -54,6 +54,11 @@ EXCLUSIONS = [
             "(Annual Report 2022 Chapter 6)"),
     (21854, "luca-flagged-not-needed: Report of Secretary-General Lodge "
             "on status of implementation"),
+    (14679, "luca-flagged-duplicate: Indicative Programme of Work (IndProg) - "
+            "keep IndProg-3Jul (row 2664) instead"),
+    (15160, "luca-flagged-delete: Notification of Submission of Chart 4726A"),
+    (23954, "luca-flagged-delete: Morocco-DR10"),
+    (23798, "luca-flagged-delete: Morocco-DR2"),
 ]
 
 

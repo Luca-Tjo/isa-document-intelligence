@@ -502,8 +502,16 @@ def decide(row, site, home_of_code, commented_codes=frozenset(), official=None):
                 folder += f"/{year.group(0)}"
         # An external document on an internal subject is still someone's
         # submission; keep the split Luca asked for.
-        if origin == "external" and kind in (
-                "member_state_submission", "stakeholder_comment"):
+        #
+        # Trusts origin + a known submitter, not kind. A genuine African Group
+        # comment on draft standards and guidelines landed in
+        # Mining-Code/Standards-and-Guidelines instead of the Group's own
+        # folder because content_classification gave it kind=technical_study -
+        # the same catch-all unreliability already found for the numbered
+        # Technical Studies. origin=external and a real submitter name is
+        # stronger, independently-checked evidence for WHOSE submission this
+        # is than a kind label already known to be a dumping ground.
+        if origin == "external" and submitter:
             who = slug(resolve_submitter(submitter, official or {}), 40)
             return f"Member-and-Stakeholder-Submissions/{who}/{folder}", "subject+submitter"
         return folder, "subject"
