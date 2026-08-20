@@ -37,6 +37,7 @@ STEPS = [
     ("match_technical_studies.py", ["--apply"]),
     ("subfolder_internal_admin.py", ["--apply"]),
     ("subfolder_remps.py", ["--apply"]),
+    ("regionalize_submissions.py", ["--apply"]),
 ]
 
 # Explicit, one-off exclusions Luca asked for by name. Kept here rather than
