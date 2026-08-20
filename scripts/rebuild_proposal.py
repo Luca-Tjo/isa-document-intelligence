@@ -30,9 +30,14 @@ ROOT = Path(__file__).resolve().parent
 DB = ROOT.parent / "data" / "metadata.sqlite"
 PYTHON = sys.executable
 
-# (script, args) in the order they must run. Each depends on folder_proposal
-# already existing in the shape the previous step left it.
+# (script, args) in the order they must run. apply_site_codes.py must run
+# FIRST - it writes classified.canonical_code, which build_folders.py --apply
+# reads FROM when it rebuilds folder_proposal from scratch. Everything after
+# that depends on folder_proposal already existing in the shape the previous
+# step left it.
 STEPS = [
+    ("fix_session_numbers.py", ["--apply"]),
+    ("apply_site_codes.py", ["--apply"]),
     ("build_folders.py", ["--apply"]),
     ("match_technical_studies.py", ["--apply"]),
     ("subfolder_internal_admin.py", ["--apply"]),

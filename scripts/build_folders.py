@@ -463,6 +463,27 @@ def decide(row, site, home_of_code, commented_codes=frozenset(), official=None):
             return (f"Sessions/Session-{number}/{organ}/{code_slug(code)}",
                     "own-comments-by-code")
 
+    # 2c. Any well-formed session code goes to Sessions, full stop.
+    #
+    # Luca, more than once: "anything with a code should be in sessions."
+    # Checked directly: 238 of 12,949 session-coded documents were NOT in
+    # Sessions/ - ISBA/8/LTC/2/Corr.1 (Chinese) landed in Mining-Code by
+    # subject match instead. The gap was that Sessions/ was only reached via
+    # branch 1 (an exact URL match on a live session page) or the
+    # official-by-session fallback, which is gated on the AI classifier's
+    # `kind` field - the same field already known to be unreliable (the
+    # Technical Studies catch-all problem). A document's OWN code is stronger
+    # evidence than what the classifier guessed it was FOR. This branch does
+    # not need commented_codes or home_of_code - 2b already handled a document
+    # that has its own comments; this is everything else with a real code.
+    if code:
+        found = re.match(r"^ISBA/(\d+)/(A|C|LTC|FC)/", code.upper())
+        if found:
+            number, body = found.groups()
+            organ = {"A": "Assembly", "C": "Council", "FC": "Finance-Committee",
+                     "LTC": "Legal-and-Technical-Commission"}[body]
+            return f"Sessions/Session-{number}/{organ}", "coded-to-sessions"
+
     # 3. What the document is about.
     folder = first_match(SUBJECT_RULES, f"{subject or ''} {title or ''}")
     if folder:
