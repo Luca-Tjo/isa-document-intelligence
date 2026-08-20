@@ -803,6 +803,86 @@ subdivides into General, Technical Studies, Studies and Reports, Workshop
 Reports, Policy Briefs, Discussion Papers, Brochures, Selected Decisions.
 **Technical Studies run 1 to 33**, as he said.
 
+## First-review feedback acted on, 2026-08-17 to 2026-08-20
+
+Luca reviewed the proposal page and sent `isa-folder-proposal-feedback.txt`,
+30+ items. Rather than patch each one, they were traced to root causes — several
+items turned out to be the same bug wearing different titles.
+
+**1. The real duplicate problem is bigger than one hash check.** ISBA/1/A/1
+through /A/6 each had two byte-identical uploads at different URLs (an old
+harvest and a 2024 re-harvest). Only one URL matched ISA's live session page,
+so the pipeline proposed a different folder for each — the same document in
+two places, which is what Luca flagged as "already in Assembly - why in both
+folders." Root cause and fix: `build_folders.py` used to call `decide()` once
+per **row**; it now groups rows into one **identity** first — by (code, ST
+code, or byte-identical content) — and decides once per identity, applying the
+result to every row in the group. Split-folder blobs: **1,971 → 161**, and the
+161 remaining are genuine joint documents that legitimately belong under two
+codes (a joint Assembly/Council report), plus 3 from a separate residual below.
+
+**2. Luca corrected the method, not just an example.** Four rows titled
+"Environmental DNA Studies..." had **three different sha256 values** — a hash
+match alone said they were unrelated. Luca: "for the duplicates you need to
+check the actual document content, not only the titles." Checked properly: word
+overlap 96.6%, the difference being punctuation and PDF column-reflow order, not
+content — a re-exported file, not a different document. `scripts/dedupe_content.py`
+generalises this: candidates are documents that already share a (code, language)
+or an identical title with more than one distinct sha256 — bounded to ~1,300
+groups rather than an all-pairs scan — and a merge requires ≥0.85 word overlap,
+verified per pair, not assumed from the title alone. Found **1,133 further
+content-duplicate files** corpus-wide, confirming Luca's "this probably happens
+for many other cases."
+
+**3. Internal documents have their own code scheme ISA never told the parser
+about.** `classify.py`'s `CODE_PATTERN` requires a session number right after
+"ISBA"; `ISBA/ST/AI/2020/6` has `ST` there instead, so it never matched.
+Confirmed against ISA's own internal-documents page: three series, each
+YEAR+NUMBER — `ISBA/ST/SGB` (Secretary-General's Bulletins), `ISBA/ST/AI`
+(Administrative Instructions), `ISBA/ST/IC` (Information Circulars).
+`scripts/recognize_st_codes.py` found **287 documents** carrying one of these
+codes in the text with no code recognised at all, and set it without re-running
+`classify.py` — which drops and rebuilds `classified` from scratch and would
+have invalidated today's row-keyed work (`folder_proposal`, `content_duplicate`).
+Routed to `Internal-and-Administrative/{series}/{year}`. **The regex fix
+belongs in `classify.py` eventually; this is the safe interim path.**
+
+**4. One flagged item was NOT a bug — recorded so it is not "fixed" again.**
+Luca: "ISBA/7/A/6 should be nested under ISBA/1/A/6 as the french version."
+Checked the actual text: ISBA/7/A/6 is a 2001 credentials decision for the 7th
+session; ISBA/1/A/6 is the 1994 Rules of Procedure. Different documents, correct
+codes, correct labels. Likely a quick misread while scanning a long list.
+
+**5. Submitter name variants merged, verified case by case rather than by
+blind substring matching.** 100 submitter folders → 88. African Group (3
+variants), BGR, Friends of the President, JOGMEC, USA, WODA, Spain, Brazil and
+India (the last confirmed via "DOD (later MOES) India" being the historical name
+of the same department also appearing as "Government of India"). **Two
+near-matches deliberately NOT merged**: `Japan` stays separate from `JOGMEC`
+(a state-owned company, not the country) and `UK` stays separate from
+`UK Seabed Resources Ltd` (a contractor) — a naive substring scan flagged both
+as candidates and both would have been wrong. Aliasing needed two mechanisms:
+an exact-match dict for fixed variants, and a prefix-match list for names
+carrying a variable suffix in real submitter text ("BGR Hannover, Germany",
+"Friends of the President (United Kingdom)", "Japan Oil, Gas and Metals
+National Corporation (JOGMEC)").
+
+**Known residual: `match_technical_studies.py` re-decides its bucket per row,
+without the identity-grouping fix.** 3 blobs split as a result (of 24,457) —
+same root cause as (1), not yet applied to that script. Small enough to leave
+as a documented follow-up rather than block this batch on it.
+
+**Not yet started, from the same feedback round:**
+- Member-and-Stakeholder-Submissions grouped by UN region, contractors and
+  others separated from states
+- Internal-and-Administrative subfolders matching isa.org.jm/internal-documents/
+  (now unblocked: ST codes are recognised, so the series/year structure exists)
+- Specific documents flagged for deletion ("Administration – the Secretariat",
+  the Lodge status report)
+- Data-quality notes: bad AI titles ("Halbach" should read "Development of
+  Geological Models for the Clarion-Clipperton Zone Polymetallic Nodule
+  Deposits"), missing dates on some technical/scientific documents
+
 ## Standing instruction from Luca
 
 **ASK BEFORE SPENDING ANYTHING. Every time.** 2026-08-13, stated twice: "if
