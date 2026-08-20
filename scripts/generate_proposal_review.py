@@ -66,6 +66,7 @@ rows = connection.execute("""
     JOIN classified c ON c.row_key = fp.row_key
     LEFT JOIN downloads d ON d.row_key = c.row_key
     LEFT JOIN blobs b     ON b.sha256  = d.sha256
+    WHERE fp.folder != '_Excluded'
 """).fetchall()
 
 # --- collapse files into documents, grouped by the NEW folder ---------------
