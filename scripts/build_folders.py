@@ -184,9 +184,20 @@ SUBMITTER_ALIASES = {
     "bgr": "BGR", "bgrpms": "BGR",
     "unitedstatesofamerica": "USA", "usa": "USA",
     "unitedstates": "USA", "theunitedstates": "USA",
-    "woda": "WODA", "worldorganizationofdredgingassociations": "WODA",
+    "woda": "WODA",
     "kingdomofspain": "Spain",
+    "republicofnauru": "Nauru",
     "federativerepublicofbrazil": "Brazil",
+    "delegationoftheargentinerepublic": "Argentina",
+    # NORI variants, EXACT match only (never prefix). Several real submitter
+    # strings are JOINT submissions that happen to start with this company's
+    # name - "Nauru Ocean Resources Inc., Tonga Offshore Mining Ltd. and Blue
+    # Minerals Jamaica Ltd." names three separate contractors, and a prefix
+    # rule would wrongly fold that joint filing into NORI alone.
+    "nori": "NORI",
+    "nauruoceanresourcesincnori": "NORI",
+    "nauruoceanresourceincnori": "NORI",       # "Resource" (no s), a typo in the source
+    "nauruoceanresourcesinc": "NORI",
     "governmentofindia": "India", "dodlatermoesindia": "India",
     "govtofindia": "India",
     "uk": "United Kingdom", "unitedkingdom": "United Kingdom",
@@ -210,6 +221,7 @@ SUBMITTER_PREFIX_ALIASES = [
     ("bgrhannover", "BGR"),
     ("friendsofthepresident", "Friends of the President"),
     ("japanoilgasandmetalsnational", "JOGMEC"),
+    ("worldorganizationofdredgingassociations", "WODA"),
 ]
 
 
@@ -226,8 +238,26 @@ def resolve_submitter(raw: str | None, official: dict) -> str:
         return official[flat]
     # Substring match either way catches "Germany" against "Federal Republic of
     # Germany", and the reverse.
+    #
+    # But the SHORT-into-LONG direction (flat in key) is unsafe when the
+    # official entry is a company, not a state. "Nauru" wrongly matched
+    # "Nauru Ocean Resources Inc." this way and misfiled the Republic of
+    # Nauru's own submissions under its sponsored contractor's folder - the
+    # country name genuinely IS the company's first word, so no length
+    # threshold can tell them apart. ISA's dr_submitter taxonomy mixes state
+    # and company names in one flat list; this is the only place that
+    # distinction can be drawn. A company name is recognised by its legal
+    # suffix, checked against the ORIGINAL name since flattening strips the
+    # punctuation that would otherwise mark it (", Inc.").
+    company_suffix = re.compile(
+        r"\b(Inc|Ltd|Co|Corp|Corporation|GmbH|LLC|Pte|PLC|S\.?A\.?)\.?\s*$",
+        re.IGNORECASE)
     for key, name in official.items():
-        if len(key) > 5 and (key in flat or flat in key):
+        if len(key) <= 5:
+            continue
+        if key in flat:
+            return name
+        if flat in key and not company_suffix.search(name):
             return name
     # Title-case so casing alone never splits a folder in two.
     return " ".join(w.capitalize() for w in re.split(r"\s+", raw.strip()))[:40]
