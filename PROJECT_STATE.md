@@ -883,6 +883,62 @@ as a documented follow-up rather than block this batch on it.
   Geological Models for the Clarion-Clipperton Zone Polymetallic Nodule
   Deposits"), missing dates on some technical/scientific documents
 
+## Chatbot corpus expanded beyond Sessions, 2026-08-20
+
+Luca defined the standard precisely: "I want the chat bot to use only session
+documents and relevant documents that are on the ISA web pages... this should
+be from the ISA website" — not our own folder/kind classification. He then
+listed ~60 ISA pages by hand for the corpus to be checked against, plus a
+local file to verify, plus an explicit ruling: "Include comments or
+stakeholder consultation submissions but they should be secondary sources -
+tag them as so."
+
+**Verified his local file first, not assumed.** Further-Revised-Consolidated-
+Text-Rev.3 (ISBA/31/C/CRP.1/Rev.3) was already in the corpus. The two
+versions' endings matched word for word; the 66% word-overlap figure that
+looked alarming was docx XML markup noise inflating the raw character count,
+not real content difference.
+
+**scripts/harvest_curated_pages.py** and **scripts/harvest_luca_pages.py**
+crawl the ISA pages directly (raw HTML fetch, not WebFetch — see the earlier
+lesson about tab-pane content). 58 pages, 1,603 file links. Two bugs caught by
+checking rather than trusting a zero:
+- `equitablesharing.isa.org.jm` links documents with RELATIVE paths
+  (`./Documents/...`), which the absolute-URL pattern used everywhere else
+  missed entirely.
+- "Every single workshop document including all the ones by year" could not
+  be scraped from the front page — the WordPress REST API for the `events`
+  post type returns the complete archive: 150 events, 733 file links.
+
+Session 31 spot-checked directly against a page Luca named
+(`session-31-council-part-1-march-2026`): all 46 files, including the current
+draft regulation text, already held. Good evidence the existing session
+harvest is thorough.
+
+1,476 of 1,496 distinct curated files were already in the corpus. 20 missing;
+14 downloaded, 6 confirmed dead (external 404s/403, plus one more ISA-side
+dead link for the IT report alongside the 45 found earlier).
+
+**scripts/tier_chatbot_sources.py** — the "tag as secondary" mechanism.
+`chatbot_source` tiers 1,490 documents: 390 **primary** (origin=internal, or
+on Internal-Documents/Legal-Documents, which ARE the Authority's own record
+regardless of what `origin` guessed — that field has been wrong before),
+1,075 **secondary** (comments and stakeholder submissions — kept, per Luca's
+instruction, but labelled rather than presented as equivalent to the
+Authority's own text). 25 have no content_classification yet; left unset
+rather than guessed. Cost to close that gap: under a cent, not yet approved.
+
+**"Tag for ease of access" applied via `document_collections`** — the
+existing folder-vs-collection distinction, not new structure. 723 documents
+now findable under a "Mining Code" collection tag.
+
+**MEASURED, NOT YET PUSHED TO D1.** Current chatbot scope (Sessions only):
+13,388 documents. Adding the curated set: 14,713 total — 239 primary, 1,062
+secondary, 24 pending classification. The Worker's retrieval and citation
+logic do not yet know about tiers; ranking secondary sources below primary
+ones, and marking them in citations, is unbuilt. Awaiting Luca's
+confirmation before either.
+
 ## Standing instruction from Luca
 
 **ASK BEFORE SPENDING ANYTHING. Every time.** 2026-08-13, stated twice: "if
