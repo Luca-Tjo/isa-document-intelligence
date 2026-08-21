@@ -1,0 +1,239 @@
+=== Environment-Thresholds (4) ===
+   [en ]                      Terms of Reference for Intersessional Expert Group on Environmental Th
+   [en ]                      20260802-IEG-report-v.3-for-consultation
+   [en ]                      Stakeholder_consultation_template_IEG_report
+   [en ]                      Underwater-noise-regulatory-practices_final-version-31-July-2026
+
+=== Environmental-Impact-Assessments (9) ===
+   [en ]                      Environmental Impact Assessment for collector components testing in Ge
+   [en ]                      Belgium's response to the environmental impact study
+   [en ]                      National approval for manganese nodule collector vehicle testing in Ea
+   [en ]                      Environmental Impact Statement for Indian PMN Site in Central Indian O
+   [en ]                      Response to stakeholder consultation on EIS for nodule collector trial
+   [en ]                      Environmental Impact Assessment of Beijing Pioneer Polymetallic Nodule
+   [en ]                      Environmental Impact Statement for Polymetallic Nodule Collector Vehic
+   [en ]                      LTC Considerations on CMC EIS review
+   [en ]                      LTC considerations on BPC EIS
+
+=== Internal-Documents (183) ===
+   [en ] ISBA/25/A/19         Staff regulations of the International Seabed Authority
+   [en ]                      Rental subsidies and deductions for staff members
+   [en ]                      Insurance Arrangements for Staff Members and Other Personnel
+   [en ]                      Staff Rules of the International Seabed Authority
+   [en ]                      Working hours, overtime, leave and attendance policy
+   [en ]                      Internship programme of the International Seabed Authority
+   [en ]                      Reporting and disposal of honours, decorations, and gifts
+   [en ]                      Excess baggage, unaccompanied shipment, relocation shipment and insura
+   [en ]                      Provisions for engaging consultants and individual contractors
+   [en ]                      Renewal of fixed-term appointments for staff
+   [en ]                      Education Assistance Programme for General Service staff members
+   [en ]                      Procedures for education grant and related benefits for staff
+   [en ]                      Insurance arrangements for staff members and associated individuals
+   [en ]                      Reimbursement of COVID-19 testing costs for staff
+   [en ]                      Official travel procedures for ISA staff
+   [en ]                      Membership of the Staff Committee
+   [en ]                      Establishment of the Cost Recovery Fund of the International Seabed Au
+   [en ]                      Information sensitivity, classification and handling procedures
+   [en ]                      Communications guidelines and publication policy
+   [en ]                      Sick leave policy for ISA staff
+   [en ]                      Administrative instruction for staff development and training
+   [en ]                      Administrative instruction on official travel
+   [en ]                      Implementation of new annual leave and performance appraisal cycles
+   [en ]                      Administrative instruction on documentation process and formatting
+   [en ]                      Junior Professional Officer programme at the International Seabed Auth
+   [en ]                      Policy on breastfeeding for staff members
+   [en ]                      Procedures for education grant and related benefits
+   [en ] ISBA/25/A/19         Education grant and related benefits for ISA staff
+   [en ] ISBA/25/A/19         Special education grant and related benefit for children with a disabi
+   [en ]                      Administrative instruction on CIT assets
+   [en ]                      Administrative instruction on initial appointments of less than one ye
+   [en ]                      Terms of reference for the International Seabed Authority Partnership 
+   [fr ]                      Congé dans les foyers policy for ISA staff
+   [en ]                      Home leave entitlement for ISA staff
+   [fr ]                      Instruction administrative on annual leave and performance evaluation
+   [fr ]                      Allocation-logement and retenues for staff housing
+   [fr ]                      Development of skills and competences of ISA staff
+   [fr ]                      Directives sur les communications et règles de publication
+   [fr ]                      Instruction administrative on document production and publication
+   [fr ]                      Work hours, overtime, leave, and presence policy
+   [fr ]                      Guidelines for sick leave for ISA staff
+   [fr ]                      Travel authorization policy for ISA staff
+   [fr ]                      Internship program of the International Seabed Authority
+   [fr ]                      Policy on accepting honors, decorations, and gifts from governments an
+   [fr ]                      Administrative instruction on baggage excess, unaccompanied shipments,
+   [fr ]                      Temporary recruitment of consultants and temporary staff
+   [fr ]                      Renewal of fixed-term employment engagements
+   [en ]                      Performance Management and Development System for staff
+   [fr ]                      Changes to staff benefits and remuneration
+   [fr ]                      Measures of security applicable to the home
+   [fr ]                      Telephone and billing rules for ISA staff
+   [en ]                      Introduction of a new compensation package for staff members
+   [en ]                      Residential security measures for ISA staff
+   [en ]                      Telephone usage and billing policy for staff
+   [fr ]                      Dispositions relatives aux régimes d’assurance applicables aux membres
+   [fr ]                      Travel policies and procedures for ISA staff
+   [en ]                      Financial Rules of the International Seabed Authority
+   [fr ]                      Financial management rules of the International Seabed Authority
+   [en ]                      Terms of Reference of the Contracts Review Committee
+   [fr ]                      Regulation of the Secretary-General on the Committee on Market Review
+   [fr ]                      Rules for the use of means and data in communications and computing
+   [fr ]                      Code of Conduct for International Seabed Authority Personnel
+   [fr ]                      Prix du Secrétaire général pour l'excellence dans la recherche sur les
+   [fr ]                      Mandate of the Director-General for Information and Communications
+   [en ]                      Non-smoking policy at the International Seabed Authority
+   [en ]                      Acceptable use of communications and information technology resources 
+   [en ]                      Code of conduct for staff members of the International Seabed Authorit
+   [en ]                      Secretary-General's Award for Excellence in Deep-Sea Research
+   [en ]                      Terms of reference of the Communications and Information Technology St
+   [fr ]                      Programme des administrateurs et administratrices auxiliaires
+   [fr ]                      Regulation of personnel of the International Seabed Authority
+   [fr ]                      Fonds de recouvrement des coûts de l'Autorité internationale des fonds
+   [fr ]                      Policy on breastfeeding support for staff
+   [en ]                      Financial disclosure statements for staff members
+   [fr ]                      Financial Disclosure Requirements for ISA Personnel
+   [fr ]                      Internal Circular: Indemnity for Study Fees and Related Expenses
+   [en ]                      Learning and development policy of the International Seabed Authority
+   [fr ]                      Policy on Staff Training and Development
+   [en ]                      Amendments to the Staff Rules of the International Seabed Authority
+   [fr ]                      Amendments to the Staff Regulations of the International Seabed Author
+   [fr ]                      Classification and use of sensitive information procedures
+   [fr ]                      Establishment of the Partnership Fund of the International Seabed Auth
+   [en ]                      Senior Professional Officers programme
+   [fr ]                      Programme des administrateurs et administratrices hors classe
+   [en ]                      Staff learning and development programme procedures
+   [fr ]                      Programme de formation et de perfectionnement du personnel
+   [en ]                      Amendment to official travel reimbursement policy
+   [fr ]                      Travel reimbursement policy for ISA staff
+   [en ]                      Mandatory learning and development programme for ISA staff
+   [fr ]                      Staff training and development program for ISA personnel
+   [en ]                      Abolishment of obsolete information circular
+   [fr ]                      Abrogation of outdated circular on nominations to Advisory Committee
+   [en ]                      Amendment to the learning and development policy
+   [fr ]                      Modification of personnel training and development policy
+   [en ]                      Abolishment of obsolete Secretary-General’s bulletins
+   [fr ]                      Abrogation of outdated circulars of the Secretary-General
+   [en ]                      Management of conferences and events at the Jamaica Conference Centre
+   [fr ]                      Circulaire de gestion des conférences et manifestations de l'ISA
+   [fr ]                      Instruction administrative sur le Système de gestion de la performance
+   [en ]                      Staff selection system for the International Seabed Authority
+   [fr ]                      ISA personnel selection policies and practices
+   [fr ]                      Indemnité pour frais d’études et prestations connexes
+   [fr ]                      Special allowance for study expenses and related benefits for handicap
+   [fr ]                      Training program for general services staff and national administrator
+   [fr ]                      Administrative instruction on IT and communication assets
+   [fr ]                      Guidelines for Initial Engagements of Less Than One Year
+   [fr ]                      Modification of the Staff Regulations of the International Seabed Auth
+   [fr ]                      Composition du Comité du personnel
+   [en ]                      Appointment of members of the Contracts Review Committee and Property 
+   [fr ]                      Nomination of members to committees
+   [en ]                      Appointment of members of the Communications and Information Technolog
+   [en ]                      Designation of certifying officers, approving officers and bank signat
+   [en ]                      Appointment of members of the Appointment and Promotion Board
+   [fr ]                      Nomination of members to the Committee on Nominations and Promotions
+   [en ]                      Rules of Procedure of the Joint Appeals Board
+   [en ]                      Organization of the secretariat of the International Seabed Authority
+   [fr ]                      Organisation du Secrétariat de l'Autorité internationale des fonds mar
+   [fr ]                      Nomination of members to the Director-General's IT and Communications 
+   [fr ]                      Designation of authorized personnel for banking operations
+   [en ]                      Membership of the International Seabed Authority Partnership Board
+   [fr ]                      Composition du Conseil d'administration du partenariat de l'ISA
+   [en ]                      Amendment to Staff Selection System Procedures
+   [fr ]                      Amendment to the Staff Selection System procedures
+   [en ]                      Payroll schedule for 2026
+   [fr ]                      2026 Payroll Processing Calendar
+   [en ]                      Official holidays for 2026 at the International Seabed Authority
+   [fr ]                      2026 Public Holidays at the International Seabed Authority
+   [en ]                      Establishment of Joint Disciplinary Committee
+   [fr ]                      Notification of the composition of the Committee of Discipline
+   [fr ]                      Allocation-logement and retenues for subsidized housing
+   [fr ]                      ISBA Internship Program Guidelines
+   [en ]                      Membership of the Joint Appeals Board
+   [fr ]                      Composition of the Joint Appeals Committee
+
+=== REMP-CCZ (6) ===
+   [en ] ISBA/26/C/58         Review of environmental management plan for Clarion-Clipperton Zone
+   [en ] ISBA/26/C/43         Review of the implementation of the Environmental Management Plan
+   [en ] ISBA/17/LTC/7        Environmental Management Plan for the Clarion-Clipperton Zone
+   [en ] ISBA/18/C/22         Decision of the Council relating to an environmental management plan
+
+=== REMP-Northern-MAR (35) ===
+   [en ] ISBA/27/C/38         Regional environmental management plan for the northern Mid-Atlantic R
+   [en ]                      Review of the draft regional environmental management plan
+   [en ]                      Comments on the draft REMP for the northern Mid-Atlantic Ridge
+   [en ]                      Comments on draft regulations on exploitation of mineral resources
+   [en ]                      Comments on draft nMAR REMP from a scientist
+   [en ]                      Comments on draft REMP for the northern Mid-Atlantic Ridge
+   [en ]                      Template for review of draft REMP for northern Mid-Atlantic Ridge
+   [en ]                      GESAMP comments on draft REMP for northern Mid-Atlantic Ridge
+   [en ]                      Review of draft regional environmental management plan for northern Mi
+   [en ]                      Germany's comments on the draft REMP for the northern Mid-Atlantic Rid
+   [en ]                      Polymetallic Nodules Resource Classification French effort 1970-2014
+   [en ]                      Review template for draft regional environmental management plan
+   [en ]                      IUCN comments on draft regional environmental management plan
+   [en ]                      Comments on the draft regional environmental management plan
+   [?  ]                      Comments from Morocco
+   [en ]                      New Zealand comments on the draft regional environmental management pl
+   [en ]                      Review of the draft regional environmental management plan for the nor
+   [en ]                      Comments on the draft regional environmental management plan for the n
+   [en ]                      Comments on nMAR REMP consultation
+   [en ]                      Template for review of draft regional environmental management plan
+   [en ]                      Comments on Draft regulations on exploitation of mineral resources in 
+   [en ]                      Portugal's views on Council's powers and guidelines for LTC
+   [en ]                      Comments on the draft Strategic Plan for the International Seabed Auth
+   [en ]                      Ifremer's comments on ISBA/28/A/7
+   [en ]                      Consultation on the draft Strategic Plan for the International Seabed 
+   [en ]                      Portugal's statement to the International Seabed Authority
+
+=== REMP-Other-Regions (8) ===
+   [en ]                      Development of a Regional Environmental Management Plan for the Northw
+   [en ]                      Regional Environmental Management Plan for the Northwest Pacific Ocean
+   [en ]                      Regional Environmental Management Plan for Cobalt-Rich Ferromanganese 
+   [en ]                      Busan-workshop-report_for-publication
+   [en ]                      Data-Report
+   [en ]                      Draft-REMP_Northwest-Pacific-Ocean
+   [en ]                      Regional-environmental-characterisation_-NW-Pacific
+   [en ]                      Template-for-comments_NWP-REMP
+
+=== REMP-Standardized-Approach (11) ===
+   [en ] ISBA/27/C/37         Guidance for regional environmental management plans
+   [en ] ISBA/29/C/10         Comments on ISBA/29/C/10 Guidance to Facilitate REMP Development
+   [en ] ISBA/29/LTC/8        Comments on ISBA/29/LTC/8 Guidance to Facilitate REMP Development
+   [en ]                      Comments on Guidance to Facilitate REMP Development
+   [en ]                      Japan's comments on the Guidance to facilitate the development of REMP
+   [en ]                      Comments on Guidance to Facilitate the Development of Regional Environ
+   [en ]                      UK Comments on Draft revised standardized procedure for the developmen
+   [en ]                      Fiji's comments on the draft REMP under ISBA/29/C/10
+   [en ]                      Portugal's comments on the Guidance to facilitate the development of R
+   [en ]                      Draft revised standardized procedure for regional environmental manage
+
+=== Studies-Reports-and-Workshop-Reports (36) ===
+   [en ]                      Payment Mechanism for Deep Seabed Mineral Resources
+   [en ]                      Financial terms for deep sea mining exploitation
+   [en ]                      Regulatory Framework for Mineral Exploitation in the Area
+   [en ]                      Draft regulatory framework for deep sea mineral exploitation
+   [en ]                      Financial Payment System for Polymetallic Nodules
+   [en ]                      Economic model and payment system for polymetallic nodule exploitation
+   [en ]                      Environmental Compensation Fund for Activities in the Area
+   [en ]                      Potential Impact of Polymetallic Nodules Production on Developing Econ
+   [en ]                      Comparison of four economic models for polymetallic nodule mining
+   [en ]                      Development of standards and guidelines for activities in the Area
+   [en ]                      Regulatory Framework for Polymetallic Nodule Exploitation
+   [en ]                      Comparative analysis of tax regimes of land-based mining
+   [en ]                      Polymetallic nodule valuation report
+   [?  ]                      Dispute Resolution Considerations for Deep Seabed Mining
+   [?  ]                      Data and Information Management Considerations in Exploitation Regulat
+   [?  ]                      Enforcement and Liability Challenges for Environmental Regulation of D
+   [en ]                      The implementation of the precautionary approach by the International 
+   [en ]                      Social discount rates for the International Seabed Authority
+   [en ]                      Environmental Compensation Fund for activities in the Area
+   [en ] ISBA/27/C/CRP.4      Matrix of rights and obligations of the International Seabed Authority
+   [en ]                      Developing a Financial Model for Other Deep Sea Minerals
+   [en ]                      Analysis of Additional Royalty Payments with Reduced Sponsor State CIT
+   [en ]                      Financial Payment System Modeling for Polymetallic Nodules
+   [en ]                      Payment Regimes for Deep Sea Mining
+   [en ]                      Effective control in UNCLOS and its implications for deep sea mining
+   [en ]                      valuation of ecosystem services and natural capital in the Area
+   [en ]                      Economic valuation of ecosystem services and natural capital
+   [en ]                      Development of Regional Environmental Management Plans by ISA
+   [en ]                      Rights and interests of coastal States under Article 142 of the Conven
+

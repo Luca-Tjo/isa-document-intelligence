@@ -60,6 +60,12 @@ PAGES = [
      "https://isa.org.jm/protection-of-the-marine-environment/regional-environmental-management-plans/standardized-approach/"),
     ("Studies-Reports-and-Workshop-Reports",
      "https://isa.org.jm/the-mining-code/studies-reports-and-workshop-reports/"),
+    ("Environment-Thresholds",
+     "https://isa.org.jm/protection-of-the-marine-environment/environment-thresholds/"),
+    ("Environmental-Impact-Assessments",
+     "https://isa.org.jm/protection-of-the-marine-environment/environmental-impact-assessments/"),
+    ("Internal-Documents",
+     "https://isa.org.jm/internal-documents/"),
 ]
 
 LINK = re.compile(r'href="(https://[^"]+\.(?:pdf|docx?|xlsx?))"', re.IGNORECASE)
