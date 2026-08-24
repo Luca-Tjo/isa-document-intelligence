@@ -932,12 +932,47 @@ rather than guessed. Cost to close that gap: under a cent, not yet approved.
 existing folder-vs-collection distinction, not new structure. 723 documents
 now findable under a "Mining Code" collection tag.
 
-**MEASURED, NOT YET PUSHED TO D1.** Current chatbot scope (Sessions only):
-13,388 documents. Adding the curated set: 14,713 total — 239 primary, 1,062
-secondary, 24 pending classification. The Worker's retrieval and citation
-logic do not yet know about tiers; ranking secondary sources below primary
-ones, and marking them in citations, is unbuilt. Awaiting Luca's
-confirmation before either.
+**PUSHED TO D1, 2026-08-21 — and a genuine data-integrity bug found and fixed
+along the way.**
+
+Luca restated the rule precisely after reviewing what D1 held: "The documents
+that the chat bot should use are the ones that I designated that are
+documents linked in the URLs I sent you and all the session documents in the
+folder that we have as well as the draft regulation rev 3." Checking D1
+against that rule directly (not against local bookkeeping) found the
+`chatbot_eligible` flag on `classified` was already exactly right — 14,713
+documents, matching the target with zero drift — but D1's actual content did
+not match the flag.
+
+**A wrong number was reported to Luca before the mistake was caught.** A
+first check joined `chatbot_eligible=0` against the LOCAL `d1_sent` tracking
+table and reported 27,009 "contaminated" passages still live. That was
+wrong: `d1_sent` is cumulative and had never been decremented when the
+citation-code fix purged 8,884 rows earlier in the session, so it still
+listed chunk_ids for content that was already gone. Spot-checking one
+specific example ("REMP Template Proposal", relates_to=ISBA/27/C/37)
+directly against D1 showed it was not actually present — the alarming figure
+was measuring stale bookkeeping, not reality. Corrected to Luca directly
+rather than left standing.
+
+**The trustworthy method: pull every chunk_id live in D1 right now (paginated
+query, not local state) and compare that against the document-level target.**
+This found the real, smaller gap: 2,025 chunks that should exist and did not
+- these had been uploaded once, then evidently purged by an earlier pass,
+with `d1_sent` never corrected to reflect it. `scripts/force_upload_missing.py`
+inserted exactly those, bypassing the normal upload script's resume check
+(which trusts `d1_sent` and would have seen nothing to do).
+
+**Verified, not assumed, that D1 now matches exactly:** re-pulled every live
+chunk_id from D1 after the fix and compared against the target set by
+content (sha256 → any chatbot_eligible row). 115,641 live, 115,641 target,
+zero wrongly present, zero missing.
+
+**Still outstanding:** D1's `folder` column reflects the OLD pre-restructure
+layout (`Unsorted`, `Sessions/Session-N/Council`, etc.), not the
+`folder_proposal` tree Luca has been reviewing - citations currently show a
+stale path. The tier column (primary/secondary) is built into `src/index.js`
+but not yet added to D1 or deployed. Both await Luca's go-ahead.
 
 ## Standing instruction from Luca
 
