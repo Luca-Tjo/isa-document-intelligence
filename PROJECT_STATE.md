@@ -1063,17 +1063,65 @@ this 1,892 is still only the curated-URL-list layer of tiering — the
 the Worker's citation logic (`ALWAYS_PRIMARY_PAGES`-style default), not rows
 in `chatbot_source`.
 
-**Not yet done: the ~$0.002 cost to classify the 6 unclassified documents**
-was found again during this audit and, per the standing money-approval
-rule, was not run — awaiting explicit approval next session.
+**Committed and pushed 2026-08-24** as `529129e`, covering
+`scripts/audit_chatbot_corpus.py` (new), `scripts/tier_chatbot_sources.py`
+(LIMIT 1 fix), `scripts/download_missing_session_docs.py` (new) and
+`data/audit_page_gaps.txt`. `scripts/force_upload_missing.py` was already
+committed with `6a39982`. The database state lives in
+`data/metadata.sqlite`, which is gitignored by design (10 GB class), and the
+D1 push is already live.
 
-**Not yet done: this phase's work is not committed to git.** New/changed
-files: `scripts/audit_chatbot_corpus.py` (new), `scripts/tier_chatbot_sources.py`
-(LIMIT 1 fix), `scripts/download_missing_session_docs.py` (new),
-`scripts/force_upload_missing.py` (new), plus the resulting database state
-in `data/metadata.sqlite` (`chatbot_eligible`, `chatbot_source`,
-`folder_proposal`, new `downloads`/`classified`/`blobs` rows) and the D1
-push itself (already live).
+## The 6 untiered documents: approved, then found not worth spending — 2026-08-24
+
+Luca approved the ~$0.002 to classify them. **It was not spent, because
+checking first showed it would buy nothing**, and the reason is a bug worth
+more than the six documents.
+
+`classify_by_content.py` never calls the API when a document has no text —
+`if not text: return ... "no extracted text"` short-circuits before `ask()`.
+All 6 already carried exactly that error. Running it would have re-recorded
+the same failure at a cost of $0.00 and changed nothing. **Approval is not a
+reason to spend; the spend has to actually buy something.**
+
+**The real cause: pdfplumber silently reports 0 pages on PDFs it cannot
+parse, with no error raised.** `extracted` then stores `page_count=0,
+scanned_pages=0, error=NULL`, which reads as a successfully-extracted empty
+document. Such a file falls out of *every* downstream step — no text, no
+language, no code, no chunks — and critically **OCR never sees it either**,
+because `ocr_scanned.py` selects on `scanned=1` and a file with no page rows
+has no flags at all. It is invisible to both recovery paths at once.
+
+Scope, measured: **8 blobs of 20,054** carry this signature, 6 of them
+chatbot-eligible. Small, but per the standing instruction small subsets have
+twice hidden something significant, so each was opened by hand:
+
+| Blob | pypdfium2 says | Actually |
+|---|---|---|
+| ISBA/15/LTC/4 (ar) | 10 pages, **22,210 chars** | pdfplumber bug — text is right there |
+| GEOGRAPHICAL-COORDINATES | 4 pages, 0 chars | genuinely scanned → OCR |
+| NV_491-List_of_geographical_coordinates | 8 pages, 0 chars | genuinely scanned → OCR |
+| Submit Panamanian Mining Laws | 1 page, 0 chars | genuinely scanned → OCR |
+| ISBA/10/A/6 (ru) | `PdfiumError` | file genuinely corrupt |
+| ISBA/10/A/10 (ru) | `PdfiumError` | file genuinely corrupt |
+| Costa Rica/Chile/France/Panama submission | 4 pages, 0 chars | scanned, browse-only |
+| Panama periodic-review amendments | 1 page, 0 chars | scanned, browse-only |
+
+**Nothing is missing from the chatbot's reach.** All three coded documents
+were checked language by language, and the English version of each is fully
+extracted and chunked — ISBA/15/LTC/4 en 8pp/12 chunks, ISBA/10/A/6 en
+7pp/6 chunks, ISBA/10/A/10 en 2pp/3 chunks. Only one language version of
+each is lost (Arabic, Russian, Russian). Same reasoning as the 50 unembedded
+Chinese passages: check whether the *content* is reachable before treating a
+failed file as a gap.
+
+**Fixes worth making, none of them urgent:**
+1. `extract_text.py` should treat "0 pages and no error" as a failure to
+   record, not a success — and fall back to pypdfium2, which opened 6 of the
+   8. That single fallback recovers ISBA/15/LTC/4's Arabic text outright.
+2. The 5 scanned ones belong to known problem 0 (OCR), and should be given
+   page rows flagged `scanned=1` so the OCR pass can find them at all.
+3. The 2 corrupt files should be re-downloaded from ISA and, if still
+   broken, added to the dead-link list already given to IT.
 
 ## Standing instruction from Luca
 
@@ -1182,9 +1230,12 @@ R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
 **Immediate, before anything else:**
 1. Report the 2026-08-24 audit results back to Luca in plain terms (see the
    section above) — this had not yet been said to him when context ran out.
-2. Ask approval for the ~$0.002 cost to classify the 6 remaining
-   unclassified documents in `chatbot_source` (standing money-approval rule
-   — do not run first).
+2. ~~Ask approval for the ~$0.002 to classify the 6 remaining unclassified
+   documents.~~ **Done — approved, then not spent.** Checking first showed
+   the run makes no API call at all for a document with no text, so it
+   would have bought nothing. See the section on it above: the underlying
+   cause is a pdfplumber silent-failure class, and no chatbot content is
+   actually missing.
 3. Commit this phase's work to git: `scripts/audit_chatbot_corpus.py`,
    the `tier_chatbot_sources.py` LIMIT 1 fix, `scripts/download_missing_session_docs.py`,
    `scripts/force_upload_missing.py`, and the database/D1 state changes they
