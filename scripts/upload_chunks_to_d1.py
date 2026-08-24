@@ -140,12 +140,25 @@ def d1(sql: str, params: list | None = None, tok: str | None = None) -> dict:
     return {"success": False, "errors": [{"message": "unreachable"}]}
 
 
+import re as _re
+_CONTROL_CHARS = _re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
 def escape(value) -> str:
     if value is None:
         return "NULL"
     if isinstance(value, int):
         return str(value)
-    return "'" + str(value).replace("'", "''") + "'"
+    text = str(value)
+    # NULL bytes and other control characters are a broken-font-encoding
+    # artifact - the same root cause already documented for "(cid:0)(cid:0)..."
+    # runs from pdfplumber. 43 passages failed upload with "unrecognized
+    # token" errors that traced to an embedded \x00 breaking D1's SQL parser
+    # mid-string, since this script builds raw SQL text rather than binding
+    # parameters. Stripped here rather than left in: a control character has
+    # no legitimate place in searchable prose, and \n/\t/\r are kept.
+    text = _CONTROL_CHARS.sub("", text)
+    return "'" + text.replace("'", "''") + "'"
 
 
 def main() -> None:

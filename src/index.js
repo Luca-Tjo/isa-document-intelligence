@@ -23,9 +23,18 @@
  *
  * SCOPE
  * -----
- * Only documents under Sessions/ are searchable — ISA's official record. A
- * country's proposal should not be quoted back as though it were the
- * Authority's position. Enforced at upload: nothing else is in D1.
+ * Expanded 2026-08-21 beyond Sessions/ to everything Luca verified present on
+ * ISA's own site — REMPs, workshops, technical studies, internal and legal
+ * documents. Every passage carries a TIER:
+ *   primary   the Authority's own document (a session record, a REMP, an
+ *             internal instruction, a technical study it commissioned)
+ *   secondary a comment or stakeholder-consultation submission ABOUT one of
+ *             those documents, not the Authority's own position
+ * Luca: "Include comments or stakeholder consultation submissions but they
+ * should be secondary sources - tag them as so." Ranking prefers primary
+ * passages; secondary ones fill remaining context slots only when primary
+ * coverage is thin, and are always labelled in the answer and citations
+ * rather than presented as equivalent.
  */
 
 const CORS = {
@@ -56,7 +65,13 @@ const LANGUAGE_RANK = { en: 0, fr: 1, es: 2, ru: 3, ar: 4, ch: 5 };
 const SYSTEM_PROMPT = `You answer questions about International Seabed Authority documents.
 
 Rules:
-- Answer ONLY from the passages provided. They are the Authority's official session documents.
+- Answer ONLY from the passages provided.
+- Each passage is marked [PRIMARY] or [SECONDARY]. PRIMARY passages are the Authority's own
+  documents. SECONDARY passages are a State's or stakeholder's comment or submission ABOUT
+  an ISA document, not the Authority's own position.
+- Prefer PRIMARY passages. If a claim rests on a SECONDARY passage, say whose view it is
+  rather than presenting it as the Authority's position — e.g. "Germany commented that..."
+  rather than stating it as fact.
 - Cite the document code in brackets after each claim, e.g. [ISBA/27/C/4].
 - If the passages do not contain the answer, say so plainly. Do not draw on outside knowledge.
 - Be concise and factual. Quote exact figures and dates where they appear.
@@ -117,7 +132,7 @@ async function loadPassages(env, ids) {
   if (!ids.length) return [];
   const placeholders = ids.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
-    `SELECT chunk_id, label, code, page, text, pubdate, language
+    `SELECT chunk_id, label, code, page, text, pubdate, language, tier
      FROM chunks WHERE chunk_id IN (${placeholders})`,
   ).bind(...ids).all();
 
@@ -160,6 +175,22 @@ function collapseLanguages(passages) {
   });
 }
 
+/**
+ * Primary passages first, secondary ones filling only the remaining slots.
+ *
+ * A STABLE sort: within each tier, the existing relevance order (from Reciprocal
+ * Rank Fusion, already applied before this runs) is untouched. Secondary passages
+ * are not discarded — Luca asked for comments and consultation submissions to stay
+ * searchable — but a secondary result never displaces a primary one that would
+ * otherwise have made the cut.
+ */
+function preferPrimary(passages) {
+  return [...passages].sort((a, b) => {
+    const rank = (p) => (p.tier === "secondary" ? 1 : 0);
+    return rank(a) - rank(b);
+  });
+}
+
 /** One citation per DOCUMENT, listing every page drawn on. */
 function citationsFor(passages) {
   const documents = new Map();
@@ -173,6 +204,7 @@ function citationsFor(passages) {
     documents.set(key, {
       document: passage.label,
       code: passage.code,
+      tier: passage.tier === "secondary" ? "secondary" : "primary",
       pages: [passage.page],
       date: passage.pubdate,
       language: passage.language,
@@ -187,7 +219,10 @@ function citationsFor(passages) {
 
 async function answer(env, question, passages) {
   const context = passages
-    .map((p, i) => `[${i + 1}] ${p.code || p.label} (page ${p.page})\n${p.text}`)
+    .map((p, i) => {
+      const tag = p.tier === "secondary" ? "SECONDARY" : "PRIMARY";
+      return `[${i + 1}] [${tag}] ${p.code || p.label} (page ${p.page})\n${p.text}`;
+    })
     .join("\n\n---\n\n");
 
   const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
@@ -219,12 +254,12 @@ async function handleAsk(env, question) {
   // Trimming to CONTEXT first would leave fewer than CONTEXT distinct sources.
   const ranked = fuse(semantic, keyword).slice(0, POOL);
   const pool = await loadPassages(env, ranked);
-  const passages = collapseLanguages(pool).slice(0, CONTEXT);
+  const passages = preferPrimary(collapseLanguages(pool)).slice(0, CONTEXT);
 
   if (!passages.length) {
     return {
       question,
-      answer: "No relevant passages were found in the session documents.",
+      answer: "No relevant passages were found in the corpus.",
       citations: [],
       searched: { semantic: semantic.length, keyword: keyword.length },
     };
@@ -242,6 +277,8 @@ async function handleAsk(env, question) {
       keyword: keyword.length,
       pooled: pool.length,
       afterDuplicateLanguages: passages.length,
+      primary: passages.filter((p) => p.tier !== "secondary").length,
+      secondary: passages.filter((p) => p.tier === "secondary").length,
     },
     ms: Date.now() - started,
   };
@@ -304,7 +341,7 @@ export default {
       return json({
         service: "ISA Document Intelligence",
         endpoints: ["/health", "/ask?q=your+question"],
-        scope: "ISA session documents",
+        scope: "ISA session documents, and other material verified present on isa.org.jm",
       });
     } catch (error) {
       return json({ error: error.message }, 500);
