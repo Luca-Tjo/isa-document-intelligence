@@ -25,6 +25,7 @@ Usage:
     python scripts/extract_text.py --limit 200     # trial run
     python scripts/extract_text.py --workers 4     # fewer processes
     python scripts/extract_text.py --status        # progress report
+    python scripts/extract_text.py --retry-failed  # re-attempt errored documents
 """
 
 from __future__ import annotations
@@ -197,10 +198,138 @@ def guess_title(pages: list[str]) -> str | None:
     return None
 
 
+def real_format(file_path: Path, claimed: str) -> str:
+    """
+    What the file ACTUALLY is, read from its first bytes — not from its name.
+
+    WHY
+    ---
+    ISA's media library serves files whose extension does not match their
+    contents, and the extension was trusted absolutely. Two consequences, both
+    found on 2026-08-24:
+
+    * Six files named `.doc` are really `.docx` — `ltc-wp1rev1` in all six
+      languages, the LTC's working paper on the draft exploitation regulations.
+      36,426 words in the English version alone. Every one was rejected as an
+      "unsupported extension" and never read, so they got no text, no code and
+      no language, and sat in `Unsorted` — the same cascade that hid the
+      Authority's founding documents behind unread scans.
+    * Two files named `.pdf` are HTML: one the UN ODS landing page, one a
+      literal "Http Status Code: 404" error page. The server returned HTTP 200
+      with an error page in the body — a soft 404 — and a downloader that
+      checks only the status code stored it as a document.
+
+    A soft 404 is returned as `html`, which the caller records as an error.
+    Storing an error page as a readable document is worse than storing nothing:
+    it is indexable text that is not in any ISA document.
+    """
+    try:
+        with open(file_path, "rb") as handle:
+            head = handle.read(8)
+    except OSError:
+        return claimed
+
+    if head.startswith(b"%PDF"):
+        return "pdf"
+    if head.startswith(b"{\\rtf"):
+        return "rtf"
+    if head[:1] == b"<" and head[:9].lower().startswith((b"<html", b"<!doctyp", b"<head")):
+        return "html"
+    if head.startswith(b"\xd0\xcf\x11\xe0"):
+        # Genuine legacy OLE — a real .doc or .xls. Neither reader supports it,
+        # but the claimed extension is at least honest, so leave it alone.
+        return claimed
+    if head.startswith(b"PK\x03\x04"):
+        # An OOXML file of some kind. Which one is settled by what is inside
+        # the zip, not by the extension that lied in the first place.
+        import zipfile
+        try:
+            with zipfile.ZipFile(file_path) as archive:
+                names = set(archive.namelist())
+        except Exception:  # noqa: BLE001
+            return claimed
+        if "word/document.xml" in names:
+            return "docx"
+        if "xl/workbook.xml" in names:
+            return "xlsx"
+        if "ppt/presentation.xml" in names:
+            return "pptx"
+    return claimed
+
+
+def read_pdf(file_path: Path) -> tuple[list[tuple], int]:
+    """
+    Read a PDF's pages, falling back to pypdfium2 when pdfplumber comes up empty.
+
+    WHY THE FALLBACK EXISTS
+    -----------------------
+    pdfplumber does not raise on a PDF it cannot parse — it reports zero pages
+    and returns quietly. `extracted` then stored page_count=0, scanned_pages=0,
+    error=NULL, which is indistinguishable from a genuinely empty document. A
+    file in that state falls out of every downstream step, and OCR never sees it
+    either, because `ocr_scanned.py` selects on `scanned=1` and a file with no
+    page rows carries no flags at all — invisible to both recovery paths at once.
+
+    Found on 8 blobs of 20,054 during the 2026-08-24 audit. pypdfium2 — already
+    a dependency, used by `ocr_scanned.py` — opened 6 of them, and pulled 22,210
+    characters out of ISBA/15/LTC/4's Arabic version, which pdfplumber had
+    written off as having no pages at all.
+
+    pdfplumber stays the PRIMARY reader. Its layout handling is what the
+    document-symbol extraction was tuned against, and swapping readers wholesale
+    would re-open the 37.3%-wrong-codes problem. This runs only when pdfplumber
+    yields nothing.
+    """
+    pages: list[tuple] = []
+    scanned_pages = 0
+
+    try:
+        import pdfplumber
+        with pdfplumber.open(file_path) as pdf:
+            for index, page in enumerate(pdf.pages, start=1):
+                text = page.extract_text() or ""
+                words = len(text.split())
+                # Scanned = nothing extractable but there IS an image.
+                scanned = words == 0 and bool(page.images)
+                if scanned:
+                    scanned_pages += 1
+                pages.append((index, text, words, int(scanned)))
+    except Exception:  # noqa: BLE001
+        pages = []      # a raised error and a silent zero get the same fallback
+        scanned_pages = 0
+
+    if pages:
+        return pages, scanned_pages
+
+    import pypdfium2
+
+    # Image objects are type 3. Checked only when the page yielded no text, so
+    # the common case never pays for it — and it keeps the ORIGINAL scanned
+    # rule ("no text AND an image present") rather than flagging every empty
+    # page, which is the mistake that would have sent 30% of the corpus to OCR.
+    image_type = pypdfium2.raw.FPDF_PAGEOBJ_IMAGE
+    document = pypdfium2.PdfDocument(file_path)
+    try:
+        for index in range(len(document)):
+            page = document[index]
+            text = page.get_textpage().get_text_range() or ""
+            words = len(text.split())
+            scanned = words == 0 and any(
+                obj.type == image_type for obj in page.get_objects())
+            if scanned:
+                scanned_pages += 1
+            pages.append((index + 1, text, words, int(scanned)))
+    finally:
+        document.close()
+
+    return pages, scanned_pages
+
+
 def extract_one(job: tuple[str, str, str]) -> dict:
     """Run in a worker process: read one document, return its text and metadata."""
     digest, ext, path = job
     file_path = ROOT / path
+    ext = real_format(file_path, ext)
     result = {
         "sha256": digest, "pages": [], "page_count": 0, "word_count": 0,
         "scanned_pages": 0, "code": None, "internal_date": None,
@@ -209,17 +338,10 @@ def extract_one(job: tuple[str, str, str]) -> dict:
 
     try:
         if ext == "pdf":
-            import pdfplumber
-            with pdfplumber.open(file_path) as pdf:
-                for index, page in enumerate(pdf.pages, start=1):
-                    text = page.extract_text() or ""
-                    words = len(text.split())
-                    # Scanned = nothing extractable but there IS an image.
-                    scanned = words == 0 and bool(page.images)
-                    if scanned:
-                        result["scanned_pages"] += 1
-                    result["pages"].append((index, text, words, int(scanned)))
-                    result["word_count"] += words
+            pages, scanned_pages = read_pdf(file_path)
+            result["pages"] = pages
+            result["scanned_pages"] = scanned_pages
+            result["word_count"] = sum(words for _, _, words, _ in pages)
 
         elif ext == "docx":
             import docx
@@ -256,11 +378,26 @@ def extract_one(job: tuple[str, str, str]) -> dict:
             result["pages"].append((1, text, len(text.split()), 0))
             result["word_count"] = len(text.split())
 
+        elif ext == "html":
+            # A soft 404 or a landing page saved under a document extension.
+            # Never stored as text: it would put words into the search index
+            # that appear in no ISA document.
+            result["error"] = "not a document: HTML page served with a 200"
+            return result
+
         else:
-            result["error"] = f"unsupported extension: {ext}"
+            result["error"] = f"unsupported format: {ext}"
             return result
 
         result["page_count"] = len(result["pages"])
+
+        # A reader that returns NO PAGES AT ALL has failed, even though nothing
+        # was raised. Storing that as a success (page_count=0, error=NULL) is
+        # what made 8 unreadable files look like empty ones and hid them from
+        # OCR as well. Record it as the failure it is, so it is countable and
+        # retried, rather than quietly indistinguishable from a blank document.
+        if result["page_count"] == 0 and not result["error"]:
+            result["error"] = "no pages readable"
 
         # Mine the opening pages for identity.
         opening = [text for _, text, _, _ in result["pages"][:3]]
@@ -353,6 +490,8 @@ def main() -> None:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--status", action="store_true")
+    parser.add_argument("--retry-failed", action="store_true",
+                        help="also re-attempt documents that previously errored")
     args = parser.parse_args()
 
     connection = sqlite3.connect(DB_PATH)
@@ -363,10 +502,23 @@ def main() -> None:
         connection.close()
         return
 
-    pending = connection.execute("""
+    # The default resume rule skips any blob that has an `extracted` row at all,
+    # error or not — so a failure is permanent until asked for explicitly. That
+    # is deliberate (an "unsupported extension" will never succeed on a retry
+    # and should not be re-attempted every run), but it does mean a fixed reader
+    # never reaches the documents the old reader failed on. `--retry-failed`
+    # is that path. Successful rows are never re-read either way.
+    # `e.page_count = 0` is in the retry set as well as `e.error IS NOT NULL`,
+    # because a zero-page row IS a failure whether or not it is labelled one.
+    # Every row written before the reader fallback landed recorded exactly that
+    # combination — no pages, no error — so retrying on the error column alone
+    # would miss the very documents this was built to reach.
+    condition = ("e.sha256 IS NULL OR e.error IS NOT NULL OR e.page_count = 0"
+                 if args.retry_failed else "e.sha256 IS NULL")
+    pending = connection.execute(f"""
         SELECT b.sha256, b.ext, b.local_path FROM blobs b
         LEFT JOIN extracted e ON e.sha256 = b.sha256
-        WHERE e.sha256 IS NULL
+        WHERE {condition}
     """).fetchall()
     if args.limit:
         pending = pending[:args.limit]

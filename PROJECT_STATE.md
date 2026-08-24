@@ -192,6 +192,11 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
 
    **Everything derived from text fails silently for these documents.**
 
+   **STATUS 2026-08-24: 4,770 of 4,821 scanned pages now carry OCRed text.**
+   The 51 outstanding are the 33-page `1971 UN Report` plus 18 pages across 5
+   documents that only became visible once the reader fixes below gave them
+   page rows at all. See "Readers that fail quietly".
+
    **SOLVED 2026-08-07 — OCR running.** `scripts/ocr_scanned.py` renders pages
    with pypdfium2 and sends them to `@cf/meta/llama-3.2-11b-vision-instruct`.
    Verified as genuine transcription before the full run: output contains real
@@ -1123,6 +1128,140 @@ failed file as a gap.
 3. The 2 corrupt files should be re-downloaded from ISA and, if still
    broken, added to the dead-link list already given to IT.
 
+## Readers that fail quietly — three fixes and two more bugs found, 2026-08-24
+
+Luca: "do these fixes. Are there any other fixes that we need to do?" The three
+were done, and looking for others in the same family found two more — one of
+which had been hiding a significant ISA document in six languages.
+
+**The family:** a reader that returns *nothing* without saying so. Every bug
+below is the same shape — a step reports success, produces no text, and the
+document then falls out of every later stage without ever appearing in a
+failure count. The corpus has been bitten by this repeatedly (37% wrong codes,
+68 rows lost on CSV load, 50 unembedded passages), and it keeps recurring
+because a silent zero looks exactly like a legitimately empty result.
+
+### Fix 1 — pdfplumber's silent zero, and a fallback reader
+
+`read_pdf()` in `extract_text.py` now falls back to **pypdfium2** when
+pdfplumber yields no pages, and `extract_one()` records `"no pages readable"`
+when both come up empty, so the failure is countable instead of stored as a
+successful empty document.
+
+pdfplumber stays the primary reader deliberately — its layout handling is what
+the document-symbol extraction was tuned against, and swapping readers
+wholesale would risk re-opening the 37.3%-wrong-codes problem. Verified on 12
+already-working PDFs before running: page, word and scanned counts identical,
+and `real_format` agreed with the stored extension on all **20,034** working
+files. The fallback only ever runs where the old path produced nothing.
+
+**Recovered: ISBA/15/LTC/4's Arabic version, 10 pages / 3,241 words**, which
+pdfplumber had reported as having no pages at all.
+
+### Fix 2 — the scanned files OCR could not see
+
+Those same files now get page rows flagged `scanned=1` (18 pages across 5
+documents), which is what `ocr_scanned.py` selects on. This was not a separate
+piece of work: a file with *no page rows* carries no flags, so fixing the
+reader is what made them visible. **Zero silent zero-page rows remain**, from 8.
+
+### Fix 3 — the "corrupt" files are ISA's, not ours
+
+`ISBA/10/A/6` and `ISBA/10/A/10`, both Russian, are each **exactly 131,072
+bytes — 128 KB precisely — with no PDF end-of-file marker**. Re-downloading
+returned byte-identical content and ISA's own `Content-Length` header reports
+131072, so the truncation is in the file stored on their server. Not ours to
+fix; appended to `data/isa-broken-links.txt` for IT, alongside the 45 dead
+links and 6 HTTP-500 pages already reported.
+
+A round power-of-two size is the tell. Checked corpus-wide: these are the only
+two of 20,054.
+
+### Bug 4 (new) — HTML error pages stored as PDFs
+
+Two files named `.pdf` are HTML: one the UN ODS landing page, one a literal
+`Http Status Code: 404` error page. **The server answered HTTP 200 with an
+error page in the body** — a soft 404 — and the downloader checks only the
+status code.
+
+This matters more than two files: an error page stored as a document is
+*indexable text that appears in no ISA document*. `real_format()` now returns
+`html` for them and extraction records `"not a document: HTML page served with
+a 200"` rather than storing the words.
+
+### Bug 5 (new) — six major documents lost to a wrong file extension
+
+Seven files named `.doc` are not `.doc`. Six are really **`.docx`**, one is
+RTF. The extractor dispatched on the extension, rejected all seven as
+"unsupported extension", and they got no text, no code, no language, and sat in
+`Unsorted` — the exact cascade that hid the Authority's founding documents
+behind unread scans.
+
+The six are **`ltc-wp1rev1` in all six languages — ISBA/24/LTC/WP.1, the LTC's
+draft regulations on exploitation of mineral resources in the Area, Part II.**
+36,426 words in the English version, ~180,000 across the set. Now read: the
+code was recovered automatically from the text on the first pass.
+
+`real_format()` reads the first bytes and, for an OOXML zip, looks inside for
+`word/document.xml` / `xl/workbook.xml` / `ppt/presentation.xml` rather than
+trusting the name. **Do not "simplify" this to an extension check.**
+
+`--retry-failed` was added to `extract_text.py` at the same time, because the
+resume rule skips any blob with an `extracted` row at all — so a fixed reader
+could never reach the documents the old reader failed on. It retries rows with
+an error **or `page_count = 0`**, since every row written before this fix
+recorded no pages and no error, and retrying on the error column alone would
+have missed exactly the documents it was built for.
+
+### What remains unreadable, and why that is now honest
+
+14 of 20,054, each with an accurate reason: 9 genuine legacy `.xls`, 2 HTML
+error pages, 2 truncated-by-ISA PDFs, 1 RTF with no reader. Previously 8 of
+these looked like successes.
+
+**Nothing checked was missing from the chatbot's reach.** Every affected coded
+document was checked language by language: `ISBA/15/LTC/4`, `ISBA/10/A/6`,
+`ISBA/10/A/10`, `ISBA/6/C/13` and `ISBA/21/C/16` all have a complete, chunked
+English version, and `ISBA/21/C/16` has all six languages — its broken row is a
+stray seventh file with no language, not a missing translation.
+
+### Deliberately NOT changed: the scanned-page threshold
+
+4 chatbot-eligible briefing papers (`bp1`–`bp4`) are page images carrying 6–19
+stray words. The scanned test is `words == 0 AND an image is present`, so a
+handful of stray words exempts them, and OCR never looks.
+
+The obvious fix — raise the word threshold — is the trap **already recorded in
+this file**: "fewer than 100 words" would flag 30% of pages. Measured again
+here, a `<= 10 words` page rule would sweep in **4,573 pages**, roughly
+doubling the OCR bill, mostly for section dividers and blank versos.
+
+The safe rule is **document-level, not page-level**: a document where *every*
+page yields almost nothing is a scan; a sparse page inside a readable document
+is not. That matches exactly **16 blobs** — the 4 briefing papers, a 42-page
+ISA financial statement with zero words, and 11 stakeholder submissions.
+Not applied: it changes what OCR is asked to process, which is a cost, and
+costs are Luca's call.
+
+### Outstanding, all of it awaiting approval because it costs
+
+- **51 scanned pages still hold no text** — the 18 newly flagged plus the
+  33-page `1971 UN Report`. The original OCR backlog is otherwise *done*:
+  4,770 of 4,821 scanned pages already carry OCRed text.
+- **The recovered text is not searchable yet.** ISBA/15/LTC/4 (Arabic) and the
+  six ISBA/24/LTC/WP.1 files have text but no chunks, so no embeddings and
+  nothing in D1. Chunking is free and local; embedding and the D1 write are not.
+- **Whether ISBA/24/LTC/WP.1 should be chatbot-eligible is Luca's decision.**
+  It is currently `chatbot_eligible=0` in `Unsorted`, and it was only ever
+  there because it could not be read. It is not on his curated URL list and not
+  on a session page, so the current strict rule leaves it browse-only — but it
+  is the LTC's draft exploitation regulations, which is the kind of
+  authoritative text he said should come into scope later.
+- **Do NOT re-run `classify.py` to re-route these out of `Unsorted`.** It drops
+  and rebuilds `classified`, destroying the row-keyed work (`folder_proposal`,
+  `content_duplicate`, `chatbot_source`). Same interim path as
+  `recognize_st_codes.py`: set what is needed directly.
+
 ## Standing instruction from Luca
 
 **ASK BEFORE SPENDING ANYTHING. Every time.** 2026-08-13, stated twice: "if
@@ -1241,6 +1380,16 @@ R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
    `scripts/force_upload_missing.py`, and the database/D1 state changes they
    produced. Follow this project's commit style — explain *why*, not just
    *what* (see any commit in the history for the pattern).
+
+**Awaiting Luca's decision after the 2026-08-24 reader fixes:**
+- **OCR for 51 scanned pages** that still hold no text (18 newly flagged plus
+  the 33-page `1971 UN Report`). Costs; not run.
+- **Chunk, embed and push the recovered text** — ISBA/15/LTC/4 (Arabic) and
+  the six ISBA/24/LTC/WP.1 files. Chunking is free; embedding and D1 are not.
+- **Is ISBA/24/LTC/WP.1 chatbot-eligible?** The LTC's draft exploitation
+  regulations, unreadable until today, currently browse-only in `Unsorted`.
+- **Apply the document-level scanned rule** to the 16 all-but-empty blobs
+  (4 of them chatbot-eligible briefing papers), which would add them to OCR.
 
 **Then, awaiting Luca's go-ahead (already built, not yet actioned):**
 - Fix D1's stale `folder` column in citations — currently shows the OLD

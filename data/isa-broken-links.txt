@@ -182,3 +182,30 @@ Session 27  |  Statements/Council
 Session 27  |  Statements/Council
   Written Statements on item 6 – Poland
   https://www.isa.org.jm/wp-content/uploads/2022/12/Poland_statement_Item%206.pdf
+
+================================================================
+TRUNCATED FILES — a different fault, added 2026-08-24
+================================================================
+
+These return HTTP 200, not 404, so they do not appear in the list above.
+They are served complete-looking but are cut off at exactly 131,072 bytes
+(128 KB) with no PDF end-of-file marker, so no reader can open them. ISA's
+own Content-Length header reports 131072, and re-downloading returns
+byte-identical content — the truncation is in the file stored on the server,
+not in the transfer.
+
+Both are the RUSSIAN version of their document. The other five language
+versions of each open normally, so nothing is unavailable to a reader who
+does not need Russian.
+
+ISBA/10/A/10  |  Russian  |  Draft resolution submitted by Japan
+  https://isa.org.jm/wp-content/uploads/2022/06/isba_10a_10_1.pdf
+  131,072 bytes; English equivalent is 18,613 bytes
+
+ISBA/10/A/6  |  Russian  |  Report of the Finance Committee
+  https://isa.org.jm/wp-content/uploads/2022/06/isba_10a_6_1.pdf
+  131,072 bytes
+
+Suggested check: the same 128 KB truncation may affect other uploads from
+the same batch. A scan of the media library for files of exactly 131,072
+bytes would find them. In our corpus of 20,054 files these are the only two.
