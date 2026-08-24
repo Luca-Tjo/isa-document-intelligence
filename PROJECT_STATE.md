@@ -1262,6 +1262,140 @@ costs are Luca's call.
   `content_duplicate`, `chatbot_source`). Same interim path as
   `recognize_st_codes.py`: set what is needed directly.
 
+## The approved work, and a correction — 2026-08-24 (later the same day)
+
+Luca approved three spends and said to make ISBA/24/LTC/WP.1 quotable. Two of
+the spends were done; the third and the eligibility change were **not**, because
+checking first showed the document was already in the corpus. Details below.
+
+### Done: OCR, 180 pages, zero failures
+
+Verified as transcription before the full run, per the standing rule — the
+first three pages returned a Panamanian note verbale citing `ISA/OLA/20247061`
+and a named 1980 Panama–Costa Rica maritime treaty, which is document text, not
+a caption. `4,867 of 4,906` scanned pages now carry text.
+
+Recovered outright:
+
+| Document | Before | After |
+|---|---|---|
+| ISA Briefing Papers 01–04/2015 | 6–19 words | 1,511–3,300 words each |
+| ISA financial statement 2020 | 0 words, 42 blank pages | 14,571 words |
+| 1971 UN Seabed Committee report | 0 words, 33 pages | 14,901 words |
+
+The four Briefing Papers were already chatbot-eligible and contributing
+**nothing**. They are now quotable in substance rather than in name.
+
+`scripts/flag_empty_documents_scanned.py` implements the document-level rule
+described above (85 pages across 16 documents), deliberately not the page-level
+word threshold that would have swept in 4,573 pages.
+
+### Done: 741 passages embedded, D1 verified exact
+
+783 chunks were built, 589 of them dropped before embedding (see the correction
+below), 741 embedded with zero failures at a cost that rounds to $0.00, and the
+104 that are chatbot-eligible pushed to D1.
+
+**D1 re-verified from scratch: 116,613 live against 116,613 target, zero
+missing, zero surplus.** `scripts/verify_d1_matches_target.py` now does this
+check, which had been performed ad hoc three times and got the wrong answer
+twice when it leaned on the local `d1_sent` table. **Never trust local
+bookkeeping about a remote database** — the script's docstring carries the
+reasoning.
+
+### CORRECTION — the six recovered files were already in the corpus
+
+**Luca was told ISBA/24/LTC/WP.1 had been "hiding, never read", and approved
+making it chatbot-eligible on that basis.** The files were unread; the DOCUMENT
+was not missing. Acting on the approval literally would have put a second copy
+of the draft exploitation regulations into the chatbot — exactly what the
+de-duplication work exists to prevent. Caught before anything was applied, and
+corrected to him directly.
+
+What the check found, in the order it should have been done:
+
+1. The code extracted from the text, `ISBA/24/LTC/WP.1`, is a **citation, not
+   an identity**. The document's own words: "The text boxes in the present
+   document indicate key changes compared with the text in ISBA/24/LTC/WP.1."
+   It is the revision, `ISBA/24/LTC/WP.1/Rev.1` — which the filename
+   (`ltc-wp1rev1`) said all along.
+
+   This is the 2026-08-13 citation-contamination bug arriving by a new route.
+   `HEADER_CHARS = 400` restricts extraction to a cover page — but **a `.docx`
+   has no pages**, so the whole document is stored as "page 1" and the first 400
+   characters are running text rather than a cover. The header rule silently
+   means something different for Word files than for PDFs. Worth fixing in
+   `extract_text.py`; not yet done.
+
+2. ISA's own catalogue lists all three of `ISBA/24/LTC/WP.1`, `/WP.1/Add.1`
+   and `/WP.1/Rev.1`.
+
+3. **We already hold WP.1 and Rev.1, each in all six languages, fully extracted,
+   chunked and `chatbot_eligible = 1`** — Rev.1's English version is 113 pages,
+   47,788 words, 152 chunks. Nothing was missing from the chatbot.
+
+4. Verified by content, per Luca's standing correction ("check the actual
+   document content, not only the titles"): the recovered English `.doc` has
+   **1.000 word overlap** with the Rev.1 English PDF, against 0.864 for plain
+   WP.1 — consistent with Rev.1 being a revision of WP.1.
+
+**So the six stay `chatbot_eligible = 0`,** are recorded in `content_duplicate`,
+and their 589 chunks were deleted before embedding rather than paid for.
+
+The reader fix was still worth making — a file that cannot be read is invisible
+to every future pass, and the same bug could as easily have hidden something
+genuinely absent. But the gain here was a duplicate identified, not a document
+recovered.
+
+**The lesson is not new: check whether the CONTENT is reachable before calling a
+broken file a gap.** The same check, on the same day, correctly found nothing
+missing for ISBA/15/LTC/4, ISBA/10/A/6 and ISBA/10/A/10. It was not run on the
+`.doc` files because they carried no code — and carrying no code is exactly the
+state an unread file is in, so that is precisely when it matters most.
+
+ISBA/15/LTC/4's recovered Arabic text is a genuine gain by contrast: it is the
+only Arabic copy of that document, and language versions are kept searchable by
+policy, with duplicate collapsing applied to ANSWERS only.
+
+## NEW KNOWN PROBLEM — pdfplumber stores Arabic BACKWARDS
+
+Found while verifying the duplicate above: the Arabic `.doc` and the Arabic PDF
+of the same document scored **0.010 word overlap**, which no pair of real
+duplicates could produce.
+
+Diagnosis, by elimination rather than assumption. Both texts are standard Arabic
+(U+0600–U+06FF), so it is not a presentation-forms encoding difference. Then:
+**reversing the PDF's tokens raised the overlap from 0.010 to 0.557**, a 55×
+jump. pdfplumber emits right-to-left text in visual order, character-reversed.
+
+Confirmed against a direction test that needs no reference document — the
+definite article `ال` begins a large share of Arabic words, so in reversed text
+it appears at the END of tokens instead:
+
+| Reader | Result |
+|---|---|
+| pdfplumber | `al-` at start 129, at end 5,337 — **REVERSED** |
+| pypdfium2 | at start 905, at end 12 — normal |
+| python-docx | at start 9,273, at end 91 — normal |
+
+**Scale: 222 of 314 Arabic documents sampled are stored reversed** (4 normal,
+88 inconclusive because too short to judge). There are **11,362 Arabic passages
+currently chatbot-eligible and live in D1**, so on that ratio roughly 8,000 hold
+unreadable text.
+
+**Why this is a quality problem rather than an emergency.** Reversed text
+embeds to a meaningless vector, so those passages rarely rank for a real
+question, and `src/index.js` already collapses language versions preferring
+English. The harm is a citation that quotes gibberish, not a wrong answer drawn
+from it. This is the same class as known problem 3 (garbled Russian, ~4,000
+passages) but roughly three times larger and previously unrecorded.
+
+**The fix is known and bounded, and costs money, so it waits for Luca:**
+re-extract Arabic PDFs with pypdfium2 — already wired in as the fallback reader,
+it simply never runs on files pdfplumber can read — then re-chunk, re-embed and
+re-push those documents. Note that this needs a reader choice per language, not
+a global switch: pdfplumber stays correct and better for everything else.
+
 ## Standing instruction from Luca
 
 **ASK BEFORE SPENDING ANYTHING. Every time.** 2026-08-13, stated twice: "if
@@ -1381,15 +1515,19 @@ R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
    produced. Follow this project's commit style — explain *why*, not just
    *what* (see any commit in the history for the pattern).
 
-**Awaiting Luca's decision after the 2026-08-24 reader fixes:**
-- **OCR for 51 scanned pages** that still hold no text (18 newly flagged plus
-  the 33-page `1971 UN Report`). Costs; not run.
-- **Chunk, embed and push the recovered text** — ISBA/15/LTC/4 (Arabic) and
-  the six ISBA/24/LTC/WP.1 files. Chunking is free; embedding and D1 are not.
-- **Is ISBA/24/LTC/WP.1 chatbot-eligible?** The LTC's draft exploitation
-  regulations, unreadable until today, currently browse-only in `Unsorted`.
-- **Apply the document-level scanned rule** to the 16 all-but-empty blobs
-  (4 of them chatbot-eligible briefing papers), which would add them to OCR.
+**Done later on 2026-08-24, all approved by Luca first:** OCR of 180 pages
+(zero failures), the document-level scanned rule applied to 16 blobs, 741
+passages embedded, and D1 re-verified exact at 116,613. The
+ISBA/24/LTC/WP.1 eligibility change was NOT applied — the document was
+already in the corpus; see the correction section above.
+
+**Next, and it costs, so it needs Luca's approval:**
+- **Re-extract Arabic PDFs with pypdfium2.** pdfplumber stores Arabic
+  character-reversed; roughly 8,000 live passages are affected. The fallback
+  reader already added reads it correctly. Needs re-chunk, re-embed, re-push.
+- **Fix `HEADER_CHARS` for Word files** in `extract_text.py` — a `.docx` has
+  no pages, so "the first 400 characters of page 1" is running text, not a
+  cover page, and a citation in the opening paragraph wins the code.
 
 **Then, awaiting Luca's go-ahead (already built, not yet actioned):**
 - Fix D1's stale `folder` column in citations — currently shows the OLD
