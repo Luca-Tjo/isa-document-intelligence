@@ -71,13 +71,24 @@ def live_chunk_ids() -> set[str]:
 
 
 def target_chunk_ids(connection: sqlite3.Connection) -> set[str]:
-    """Chunks whose content is claimed by any chatbot-eligible row."""
+    """
+    Chunks the chatbot may quote: in scope by source AND by language.
+
+    Two conditions, deliberately kept as separate columns rather than merged.
+    `chatbot_eligible` is "this document is in scope", audited against ISA's own
+    pages by `audit_chatbot_corpus.py`. `chatbot_language_ok` is Luca's rule of
+    2026-08-24 — English is the primary version, and a translation is only
+    quotable when there is no English one. Merging them would make an audit
+    against ISA's pages look as though documents were missing when they are
+    simply held in another language.
+    """
     return {row[0] for row in connection.execute("""
         SELECT ch.chunk_id FROM chunks ch
         WHERE EXISTS (
             SELECT 1 FROM downloads d
             JOIN classified cl ON cl.row_key = d.row_key
-            WHERE d.sha256 = ch.sha256 AND cl.chatbot_eligible = 1)
+            WHERE d.sha256 = ch.sha256 AND cl.chatbot_eligible = 1
+              AND cl.chatbot_language_ok = 1)
     """)}
 
 

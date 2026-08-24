@@ -257,6 +257,42 @@ def real_format(file_path: Path, claimed: str) -> str:
     return claimed
 
 
+ARABIC_RANGE = ("\u0600", "\u06ff")
+
+
+def looks_reversed(text: str) -> bool:
+    """
+    Is this right-to-left text stored backwards, character by character?
+
+    WHY THIS CHECK EXISTS
+    ---------------------
+    pdfplumber emits Arabic in VISUAL order — the order the glyphs appear on the
+    page, right to left — rather than logical order. Nothing errors; the text is
+    simply reversed, and every downstream step accepts it. 867 Arabic documents
+    were stored that way before this was found on 2026-08-24, and all of them
+    embedded successfully into meaningless vectors.
+
+    The test needs no reference copy. The definite article `al-` (alef+lam)
+    begins a large share of Arabic words, so in reversed text it appears at the
+    END of tokens as `lam+alef` instead. Measured on the corpus, that ratio is
+    unambiguous: 129 word-initial against 5,337 word-final for a reversed
+    document, and 905 against 12 for a correct one.
+
+    Verified against three readers on the same files: pdfplumber reversed,
+    pypdfium2 and python-docx both correct. On nine stored-reversed documents
+    re-read with pypdfium2, nine came back in normal order.
+    """
+    arabic = sum(1 for character in text if ARABIC_RANGE[0] <= character <= ARABIC_RANGE[1])
+    if arabic < 200:
+        return False        # too little RTL text to judge; leave it alone
+    tokens = re.findall(r"[\u0600-\u06ff]{3,}", text)
+    if len(tokens) < 40:
+        return False
+    starts = sum(1 for token in tokens if token.startswith("\u0627\u0644"))
+    ends = sum(1 for token in tokens if token.endswith("\u0644\u0627"))
+    return ends > starts * 2
+
+
 def read_pdf(file_path: Path) -> tuple[list[tuple], int]:
     """
     Read a PDF's pages, falling back to pypdfium2 when pdfplumber comes up empty.
@@ -296,6 +332,14 @@ def read_pdf(file_path: Path) -> tuple[list[tuple], int]:
                 pages.append((index, text, words, int(scanned)))
     except Exception:  # noqa: BLE001
         pages = []      # a raised error and a silent zero get the same fallback
+        scanned_pages = 0
+
+    # Reversed right-to-left text is the SECOND way pdfplumber fails quietly:
+    # it returns plenty of text, and the text is backwards. Checked on the
+    # opening pages only — the fault is a property of the reader and the file,
+    # not of one page — and the same fallback reader corrects it.
+    if pages and looks_reversed("\n".join(text for _, text, _, _ in pages[:6])):
+        pages = []
         scanned_pages = 0
 
     if pages:
