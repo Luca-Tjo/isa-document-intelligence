@@ -1,6 +1,6 @@
 ﻿# ISA Document Intelligence Platform â€” project state
 
-Last updated 2026-08-12. Read this first when picking the project up.
+Last updated 2026-08-24. Read this first when picking the project up.
 
 Companion to `README.md` (what the tool is) â€” this file records **where the work
 got to, what was decided and why, and what is still wrong**.
@@ -928,6 +928,14 @@ instruction, but labelled rather than presented as equivalent to the
 Authority's own text). 25 have no content_classification yet; left unset
 rather than guessed. Cost to close that gap: under a cent, not yet approved.
 
+**IMPORTANT — this 390/1,075 figure is from the curated-URL-list tiering
+only and does NOT include the ~13,431 genuine session documents, which
+default to primary as ISA's own official record.** The real primary total
+Luca was shown once this was clarified: 13,821 = 13,431 sessions + 390
+curated. This script's own output was also silently undercounting because of
+the bug described in the 2026-08-24 audit section below — see there for the
+corrected, current tier figures.
+
 **"Tag for ease of access" applied via `document_collections`** — the
 existing folder-vs-collection distinction, not new structure. 723 documents
 now findable under a "Mining Code" collection tag.
@@ -973,6 +981,99 @@ layout (`Unsorted`, `Sessions/Session-N/Council`, etc.), not the
 `folder_proposal` tree Luca has been reviewing - citations currently show a
 stale path. The tier column (primary/secondary) is built into `src/index.js`
 but not yet added to D1 or deployed. Both await Luca's go-ahead.
+
+## Thorough completeness audit — 2026-08-24 — COMPLETE, D1 verified exact
+
+Luca, after being told 20 documents were found missing during the 2026-08-21
+push: "if you missed 20 documents you might need to double check all the
+URLs and make sure that the documents linked there match the documents you
+have that are marker chatbot eligible - and the titles and content match
+exactly. I dont want this to be messed up and need you to do a thourough
+check including the session documents and also for duplicates." Mid-audit,
+he also confirmed: "Also the documents from session 31 will be included in
+the cron thing we create" — future Session 31 updates are Step 7's job, not
+this audit's.
+
+Built `scripts/audit_chatbot_corpus.py`, three independent checks, each
+re-derived from a live source rather than trusted from an earlier pass:
+`--pages` re-fetches every one of Luca's ~60 pages fresh right now and
+checks every file link against `downloads`/`classified`; `--sessions`
+cross-references the full `session_page_documents` ground truth (all 31
+sessions); `--duplicates` finds chatbot-eligible content sharing a sha256
+across rows with conflicting codes.
+
+**Found the real bug behind the missing documents — not a harvesting gap, a
+tiering gap.** `scripts/tier_chatbot_sources.py`'s `build()` used `LIMIT 1`
+when mapping a file's sha256 back to a `classified` row_key. A single
+physical file commonly has more than one classified row (duplicate uploads,
+re-issues under a different title), and `LIMIT 1` tagged only one of them —
+the others silently stayed untagged and therefore ineligible, even though
+they were the same genuine document linked from one of Luca's pages.
+Confirmed on `MIT_Financial_Model.pdf`, which has three classified rows;
+only one had ever been tagged. Fixed to tag every matching row_key, not
+just the first (see the docstring in that file for the full before/after).
+This one bug affected far more than the 20 documents that surfaced it — see
+figures below.
+
+**Pages audit: gap closed to zero.** Before the fix, 47 links were showing
+missing-or-ineligible; after the `tier_chatbot_sources.py` fix and a
+re-tag, that fell to 0 real gaps. 2 genuinely new documents were found and
+downloaded (China JTRC annexes, via `scripts/download_missing_session_docs.py`-
+style ad hoc download, folder `Capacity-Development-and-Training`). The
+remaining handful the script flags are confirmed dead links on ISA's own
+site (consistent with the existing pattern of 404s already reported to IT),
+not gaps in the corpus.
+
+**Sessions audit: 111 documents backfilled.** Cross-referencing all 31
+sessions' `session_page_documents` against `classified`/`chatbot_eligible`
+found 111 session documents genuinely absent from the corpus entirely.
+Downloaded via `scripts/download_missing_session_docs.py`, which pulls
+code/session/organ/title straight from `session_page_documents` so each
+file lands correctly foldered (`Sessions/Session-N/{organ}`) rather than in
+`Unsorted`. 2 legitimate Council presentations were added this way. The
+script also confirmed **970 Statements entries are correctly excluded** —
+those are tab entries with no attached file (a name and agenda item only),
+not missing downloads.
+
+**Duplicates audit: 198 conflicting-code cases, all confirmed legitimate.**
+198 chatbot-eligible blobs are shared by more than one row with different
+codes. Every one checked is a genuine joint document (e.g. a report issued
+jointly to the Assembly and Council under two symbols) — not the
+citation-code contamination pattern from the 2026-08-13 fix. No further
+action needed; recorded here so this list is not re-investigated from
+scratch next time.
+
+**D1 re-synced and verified exact, by the same ground-truth method used on
+2026-08-21 (pull every live chunk_id from D1 by paginated query, compare
+against the sha256→any-eligible-row target — never trust local `d1_sent`,
+proven stale twice now).** After `rebuild_proposal.py` re-ran to pick up the
+newly-eligible documents: target 116,509, D1 live 115,641, 868 missing, 0 to
+purge. Force-uploaded the 868 via `scripts/force_upload_missing.py` (bypasses
+the normal script's stale-`d1_sent` resume check). Re-verified from scratch
+afterward: **D1 live = 116,509, target = 116,509, exact match, 0 missing, 0
+to purge.**
+
+**Corrected tier figures, current as of this fix** (see
+`scripts/tier_chatbot_sources.py` for the mechanism): `chatbot_source` now
+holds 1,892 rows — 604 primary, 1,282 secondary, 6 still unclassified (no
+`content_classification` row yet; left unset rather than guessed, per the
+script's existing rule). `chatbot_eligible` total is 15,100 documents. Note
+this 1,892 is still only the curated-URL-list layer of tiering — the
+~13,000+ session documents that default to primary are a separate rule in
+the Worker's citation logic (`ALWAYS_PRIMARY_PAGES`-style default), not rows
+in `chatbot_source`.
+
+**Not yet done: the ~$0.002 cost to classify the 6 unclassified documents**
+was found again during this audit and, per the standing money-approval
+rule, was not run — awaiting explicit approval next session.
+
+**Not yet done: this phase's work is not committed to git.** New/changed
+files: `scripts/audit_chatbot_corpus.py` (new), `scripts/tier_chatbot_sources.py`
+(LIMIT 1 fix), `scripts/download_missing_session_docs.py` (new),
+`scripts/force_upload_missing.py` (new), plus the resulting database state
+in `data/metadata.sqlite` (`chatbot_eligible`, `chatbot_source`,
+`folder_proposal`, new `downloads`/`classified`/`blobs` rows) and the D1
+push itself (already live).
 
 ## Standing instruction from Luca
 
@@ -1077,6 +1178,26 @@ R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
 ---
 
 ## Next step
+
+**Immediate, before anything else:**
+1. Report the 2026-08-24 audit results back to Luca in plain terms (see the
+   section above) — this had not yet been said to him when context ran out.
+2. Ask approval for the ~$0.002 cost to classify the 6 remaining
+   unclassified documents in `chatbot_source` (standing money-approval rule
+   — do not run first).
+3. Commit this phase's work to git: `scripts/audit_chatbot_corpus.py`,
+   the `tier_chatbot_sources.py` LIMIT 1 fix, `scripts/download_missing_session_docs.py`,
+   `scripts/force_upload_missing.py`, and the database/D1 state changes they
+   produced. Follow this project's commit style — explain *why*, not just
+   *what* (see any commit in the history for the pattern).
+
+**Then, awaiting Luca's go-ahead (already built, not yet actioned):**
+- Fix D1's stale `folder` column in citations — currently shows the OLD
+  pre-restructure paths (`Unsorted`, `Sessions/Session-N/Council`) instead
+  of the `folder_proposal` tree.
+- Add the `tier` column to D1 (`scripts/add_tier_to_d1.py`, written, not run)
+  and deploy the primary/secondary ranking logic already written into
+  `src/index.js` (not yet deployed to the live Worker).
 
 **Steps 8–9 — the document browser and chat UI.** Nothing exists yet; colleagues
 currently query a raw JSON endpoint. `scripts/generate_review.py` (468 lines,

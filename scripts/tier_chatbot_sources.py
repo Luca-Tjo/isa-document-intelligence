@@ -61,13 +61,20 @@ def build(connection: sqlite3.Connection) -> list[tuple]:
         sha = url_to_sha.get(url_key)
         if not sha:
             continue                    # not downloaded (dead link, etc.)
-        row_key = connection.execute(
+
+        # EVERY classified row for this content, not just one. `LIMIT 1` here
+        # was the bug: a single physical file commonly has more than one
+        # classified row (duplicate uploads, re-issues under a different
+        # title), and picking only one silently left the others untagged and
+        # ineligible. Confirmed on a real case Luca's audit caught -
+        # MIT_Financial_Model.pdf has THREE classified rows; only one had
+        # ever been tagged, so the chatbot could quote it under one identity
+        # but the other two sat excluded despite being the same document.
+        row_keys = [r[0] for r in connection.execute(
             "SELECT c.row_key FROM classified c JOIN downloads d "
-            "ON d.row_key = c.row_key WHERE d.sha256 = ? LIMIT 1",
-            (sha,)).fetchone()
-        if not row_key:
+            "ON d.row_key = c.row_key WHERE d.sha256 = ?", (sha,))]
+        if not row_keys:
             continue
-        row_key = row_key[0]
 
         forced_primary = any(label in ALWAYS_PRIMARY_PAGES for label in labels)
         origin = origin_by_sha.get(sha)
@@ -80,7 +87,9 @@ def build(connection: sqlite3.Connection) -> list[tuple]:
         else:
             tier = None                 # unclassified - not guessed
 
-        rows.append((row_key, tier, ",".join(sorted(set(labels)))[:200], sha))
+        label_str = ",".join(sorted(set(labels)))[:200]
+        for row_key in row_keys:
+            rows.append((row_key, tier, label_str, sha))
     return rows
 
 
