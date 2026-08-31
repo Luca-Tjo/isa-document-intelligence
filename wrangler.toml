@@ -49,6 +49,10 @@ binding = "AI"
 # ---------------------------------------------------------------------------
 [vars]
 EMBEDDING_MODEL = "@cf/baai/bge-m3"
+# Cross-encoder that re-scores retrieved passages against the question. Cheap:
+# measured at 0.038 neurons for a 135-token call, so a full 40-passage rerank
+# costs about $0.00005 — roughly 20,000 questions to the dollar.
+RERANK_MODEL = "@cf/baai/bge-reranker-base"
 EMBEDDING_DIMENSIONS = "1024"
 LLM_PROVIDER = "workers-ai"
 LABEL_SEPARATOR = "–"          # U+2013 EN DASH — not a hyphen, not an em dash

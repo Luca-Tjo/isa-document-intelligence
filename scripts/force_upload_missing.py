@@ -96,6 +96,14 @@ def main() -> None:
         if result.get("success"):
             fts = ",".join(
                 "(" + escape(r[0]) + "," + escape(r[8][:3000]) + ")" for r in batch)
+            # DELETE first. `chunks` has chunk_id as its PRIMARY KEY so the
+            # insert above REPLACES an existing passage, but chunks_fts is a
+            # virtual table with no key, where the same insert APPENDS. Three
+            # force-uploads left 15,770 duplicate index rows, and fuse() in the
+            # Worker adds a rank score PER OCCURRENCE — so a passage listed
+            # four times outranked better matches on an upload artefact alone.
+            ids = ",".join(escape(r[0]) for r in batch)
+            d1.query(f"DELETE FROM chunks_fts WHERE chunk_id IN ({ids})")
             d1.query(f"INSERT INTO chunks_fts (chunk_id, text) VALUES {fts}")
             sent += len(batch)
         else:

@@ -1,7 +1,7 @@
 """
-Add a `tier` column to D1's chunks table and populate it from the local
-chatbot_source table, so the Worker can rank primary sources above secondary
-ones and label them in citations.
+Add a `tier` column to D1's chunks table and populate it from `classified.tier`,
+so the Worker can rank primary sources above secondary ones and label them in
+citations.
 
 Luca: "Include comments or stakeholder consultation submissions but they
 should be secondary sources - tag them as so." chatbot_source already carries
@@ -38,12 +38,16 @@ def tier_by_chunk_id(connection: sqlite3.Connection) -> list[tuple[str, str]]:
     that sha256 - a document's tier applies to all its passages.
     """
     sha_to_tier: dict[str, str] = {}
+    # Source changed 2026-08-24 from `chatbot_source` (the curated URL list,
+    # 1,892 documents) to `classified.tier`, which `tier_whole_corpus.py` sets
+    # for all 24,594 rows. The reranker made that necessary: it scores
+    # relevance and cannot judge authority, so every passage it can surface
+    # must carry a label saying whose words it is.
     for sha, tier in connection.execute("""
-        SELECT DISTINCT d.sha256, cs.tier
-        FROM chatbot_source cs
-        JOIN classified c ON c.row_key = cs.row_key
+        SELECT DISTINCT d.sha256, c.tier
+        FROM classified c
         JOIN downloads d ON d.row_key = c.row_key
-        WHERE cs.tier IS NOT NULL
+        WHERE c.tier IS NOT NULL
     """):
         # A blob could theoretically appear with conflicting tiers across rows
         # (rare); primary wins if so, since that is the more specific claim.

@@ -1,6 +1,6 @@
 ﻿# ISA Document Intelligence Platform â€” project state
 
-Last updated 2026-08-24. Read this first when picking the project up.
+Last updated 2026-08-31. Read this first when picking the project up.
 
 Companion to `README.md` (what the tool is) â€” this file records **where the work
 got to, what was decided and why, and what is still wrong**.
@@ -192,7 +192,7 @@ ordered after the plain series (…/9, then /L.1, then /CRP.1) as ISA lists them
 
    **Everything derived from text fails silently for these documents.**
 
-   **STATUS 2026-08-24: 4,770 of 4,821 scanned pages now carry OCRed text.**
+   **STATUS 2026-08-31: 4,770 of 4,821 scanned pages now carry OCRed text.**
    The 51 outstanding are the 33-page `1971 UN Report` plus 18 pages across 5
    documents that only became visible once the reader fixes below gave them
    page rows at all. See "Readers that fail quietly".
@@ -1068,7 +1068,7 @@ this 1,892 is still only the curated-URL-list layer of tiering — the
 the Worker's citation logic (`ALWAYS_PRIMARY_PAGES`-style default), not rows
 in `chatbot_source`.
 
-**Committed and pushed 2026-08-24** as `529129e`, covering
+**Committed and pushed 2026-08-31** as `529129e`, covering
 `scripts/audit_chatbot_corpus.py` (new), `scripts/tier_chatbot_sources.py`
 (LIMIT 1 fix), `scripts/download_missing_session_docs.py` (new) and
 `data/audit_page_gaps.txt`. `scripts/force_upload_missing.py` was already
@@ -1076,7 +1076,7 @@ committed with `6a39982`. The database state lives in
 `data/metadata.sqlite`, which is gitignored by design (10 GB class), and the
 D1 push is already live.
 
-## The 6 untiered documents: approved, then found not worth spending — 2026-08-24
+## The 6 untiered documents: approved, then found not worth spending — 2026-08-31
 
 Luca approved the ~$0.002 to classify them. **It was not spent, because
 checking first showed it would buy nothing**, and the reason is a bug worth
@@ -1128,7 +1128,7 @@ failed file as a gap.
 3. The 2 corrupt files should be re-downloaded from ISA and, if still
    broken, added to the dead-link list already given to IT.
 
-## Readers that fail quietly — three fixes and two more bugs found, 2026-08-24
+## Readers that fail quietly — three fixes and two more bugs found, 2026-08-31
 
 Luca: "do these fixes. Are there any other fixes that we need to do?" The three
 were done, and looking for others in the same family found two more — one of
@@ -1262,7 +1262,7 @@ costs are Luca's call.
   `content_duplicate`, `chatbot_source`). Same interim path as
   `recognize_st_codes.py`: set what is needed directly.
 
-## The approved work, and a correction — 2026-08-24 (later the same day)
+## The approved work, and a correction — 2026-08-31 (later the same day)
 
 Luca approved three spends and said to make ISBA/24/LTC/WP.1 quotable. Two of
 the spends were done; the third and the eligibility change were **not**, because
@@ -1515,7 +1515,7 @@ R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
    produced. Follow this project's commit style — explain *why*, not just
    *what* (see any commit in the history for the pattern).
 
-**Done later on 2026-08-24, all approved by Luca first:** OCR of 180 pages
+**Done later on 2026-08-31, all approved by Luca first:** OCR of 180 pages
 (zero failures), the document-level scanned rule applied to 16 blobs, 741
 passages embedded, and D1 re-verified exact at 116,613. The
 ISBA/24/LTC/WP.1 eligibility change was NOT applied — the document was

@@ -264,6 +264,13 @@ def main() -> None:
         if result.get("success"):
             fts = ",".join(
                 "(" + escape(r[0]) + "," + escape(r[3][:3000]) + ")" for r in batch)
+            # DELETE first: chunks_fts is a virtual table with no key, so this
+            # insert APPENDS where the `chunks` insert above REPLACES. Repeated
+            # uploads left 15,770 duplicate index rows, and fuse() in the Worker
+            # adds a rank score PER OCCURRENCE, so duplicates quietly outranked
+            # better matches. See scripts/clean_fts_index.py.
+            ids = ",".join(escape(r[0]) for r in batch)
+            d1(f"DELETE FROM chunks_fts WHERE chunk_id IN ({ids})", tok=tok)
             d1(f"INSERT INTO chunks_fts (chunk_id, text) VALUES {fts}", tok=tok)
             local_write.executemany(
                 "INSERT OR IGNORE INTO d1_sent (chunk_id) VALUES (?)",

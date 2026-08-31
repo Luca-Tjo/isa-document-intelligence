@@ -46,6 +46,7 @@ const CORS = {
 const TOP_K = 24;          // candidates from each search before merging
 const POOL = 40;           // fused candidates loaded before de-duplication
 const CONTEXT = 8;         // passages actually shown to the model
+const RERANK_CHARS = 1200; // per passage sent to the cross-encoder
 const RRF_K = 60;          // Reciprocal Rank Fusion constant
 
 // An English answer was being built from the Spanish ISBA/17/A/2 and the French
@@ -239,6 +240,60 @@ async function answer(env, question, passages) {
       || "No answer was produced.";
 }
 
+/**
+ * Re-score the candidate passages against the question with a cross-encoder.
+ *
+ * WHY THIS SITS HERE AND NOT EARLIER
+ * ----------------------------------
+ * Retrieval finds passages that look like the question. A cross-encoder READS
+ * the question and the passage together and scores how well one answers the
+ * other, which vector similarity cannot do — similarity has no idea whether a
+ * passage answers anything.
+ *
+ * It runs AFTER collapseLanguages so the budget is not spent scoring six
+ * translations of one passage, and BEFORE preferPrimary so that provenance is
+ * still the last word. That order matters: the ranker judges RELEVANCE, and
+ * relevance is not authority. A country's comment on a draft regulation is
+ * highly relevant to a question about that regulation — and quoting it as the
+ * Authority's position is exactly the bug that made the chatbot cite
+ * ISBA/23/C/12 for text written by the Netherlands. The ranker decides what
+ * surfaces; the tier decides how it may be used.
+ *
+ * DEGRADES, NEVER BREAKS
+ * ----------------------
+ * If the model errors or returns something unexpected, the existing fused
+ * order is returned untouched. A worse ranking is a worse answer; a thrown
+ * error is no answer at all, and every adapter in this project fails soft for
+ * the same reason.
+ */
+async function rerank(env, question, passages) {
+  if (passages.length <= 1) return passages;
+
+  try {
+    const result = await env.AI.run(env.RERANK_MODEL, {
+      query: question,
+      // Truncated because the cross-encoder pays per character and a passage's
+      // relevance is decided by its opening far more than its tail.
+      contexts: passages.map((p) => ({ text: (p.text || "").slice(0, RERANK_CHARS) })),
+    });
+
+    const scored = result?.response;
+    if (!Array.isArray(scored) || !scored.length) return passages;
+
+    const reordered = scored
+      .filter((s) => Number.isInteger(s.id) && passages[s.id])
+      .map((s) => passages[s.id]);
+
+    // Anything the model did not return keeps its place at the back rather
+    // than being dropped — a missing score is not evidence of irrelevance.
+    const seen = new Set(reordered);
+    return [...reordered, ...passages.filter((p) => !seen.has(p))];
+  } catch (error) {
+    console.log("rerank failed, keeping fused order:", error.message);
+    return passages;
+  }
+}
+
 // ---------------------------------------------------------------- handlers
 
 async function handleAsk(env, question) {
@@ -254,7 +309,9 @@ async function handleAsk(env, question) {
   // Trimming to CONTEXT first would leave fewer than CONTEXT distinct sources.
   const ranked = fuse(semantic, keyword).slice(0, POOL);
   const pool = await loadPassages(env, ranked);
-  const passages = preferPrimary(collapseLanguages(pool)).slice(0, CONTEXT);
+  const deduped = collapseLanguages(pool);
+  const relevant = await rerank(env, question, deduped);
+  const passages = preferPrimary(relevant).slice(0, CONTEXT);
 
   if (!passages.length) {
     return {
