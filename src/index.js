@@ -75,6 +75,12 @@ Rules:
   rather than stating it as fact.
 - Cite the document code in brackets after each claim, e.g. [ISBA/27/C/4].
 - If the passages do not contain the answer, say so plainly. Do not draw on outside knowledge.
+- A passage MENTIONING something is not the same as it ANSWERING the question about that
+  thing. If a passage names Nepal as a member state but does not state its capital, and the
+  question asks for the capital, the correct answer is "the passages do not state this" -
+  even though you may know the answer yourself. Filling a gap from your own knowledge is
+  the one failure mode this tool cannot afford, because every answer is presented as drawn
+  from the Authority's own documents.
 - Be concise and factual. Quote exact figures and dates where they appear.
 - British English.`;
 
@@ -91,6 +97,54 @@ async function semanticSearch(env, vector) {
     returnMetadata: "all",
   });
   return (found.matches || []).map((m) => m.id);
+}
+
+/**
+ * Pull out any document symbols the question names outright — ISBA/28/C/9,
+ * ISBA/24/LTC/WP.1/Rev.1, ISBA/27/C/IWG/ENV/CRP.3 — and match them EXACTLY
+ * against the `code` column, rather than trusting fuzzy search to find them.
+ *
+ * WHY THIS EXISTS
+ * ----------------
+ * Traced a real failure on "What did the Co-Facilitators propose in
+ * ISBA/28/C/IWG/ENV/CRP.3?" — the chunks are fully live in both Vectorize and
+ * D1, confirmed directly, but neither fuzzy path surfaced them:
+ *
+ *   - Semantic search: this corpus holds dozens of near-identical Mining Code
+ *     drafts (CRP.1, CRP.2, CRP.3, each with its own Rev.1, Rev.2…), so CRP.3's
+ *     own chunks lost out to textually similar SIBLING drafts in the top 24.
+ *   - Keyword search: FTS5's tokenizer splits a code like "ISBA/28/C/CRP" back
+ *     into separate words when parsing a quoted query, and the OR'd common
+ *     words in the question ("What", "did", "the") swamped it — the actual
+ *     top keyword hit was a document about "Effective Control", nothing to do
+ *     with CRP.3.
+ *
+ * A document code named explicitly in the question is stronger evidence of
+ * intent than anything a ranking signal can produce from fuzzy text, so it
+ * bypasses both search paths entirely.
+ */
+function extractCodes(question) {
+  const found = [...question.matchAll(/ISBA\s*\/\s*[A-Za-z0-9.\/]+/gi)]
+    .map((m) => m[0].toUpperCase().replace(/\s+/g, ""))
+    // Strip trailing punctuation a sentence leaves behind ("...CRP.3?", "CRP.3)")
+    // without touching the periods INSIDE a code (WP.1, CRP.3, Rev.1).
+    .map((code) => code.replace(/[^A-Z0-9]+$/, ""));
+  return [...new Set(found)];
+}
+
+async function exactCodeSearch(env, question) {
+  const codes = extractCodes(question);
+  if (!codes.length) return [];
+
+  try {
+    const condition = codes.map(() => "UPPER(code) = ?").join(" OR ");
+    const { results } = await env.DB.prepare(
+      `SELECT chunk_id FROM chunks WHERE ${condition} LIMIT 60`,
+    ).bind(...codes).all();
+    return results.map((r) => r.chunk_id);
+  } catch {
+    return [];              // a query fault must not break the answer
+  }
 }
 
 async function keywordSearch(env, question) {
@@ -218,7 +272,14 @@ function citationsFor(passages) {
   }));
 }
 
-async function answer(env, question, passages) {
+// Below this, the reranker itself judged nothing as strongly relevant to the
+// question. Traced directly to the "capital of Nepal" failure: the retrieved
+// passages mentioned Nepal only as an ISA member state, a real but WEAK match,
+// and the model filled the actual question from its own training instead of
+// saying so. Reproduced 5 times: 1 of 5 hallucinated an answer outright.
+const LOW_CONFIDENCE = 0.001;
+
+async function answer(env, question, passages, topScore) {
   const context = passages
     .map((p, i) => {
       const tag = p.tier === "secondary" ? "SECONDARY" : "PRIMARY";
@@ -226,13 +287,21 @@ async function answer(env, question, passages) {
     })
     .join("\n\n---\n\n");
 
+  const lowConfidence = topScore !== null && topScore < LOW_CONFIDENCE;
+  const systemPrompt = lowConfidence
+    ? `${SYSTEM_PROMPT}\n\nNone of the retrieved passages scored as strongly relevant to ` +
+      `this specific question. Treat that as a signal, not a formality: check twice before ` +
+      `stating anything, and if the exact fact asked is not written in a passage, say so ` +
+      `plainly rather than reasoning your way to a plausible-sounding answer.`
+    : SYSTEM_PROMPT;
+
   const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
     messages: [
-      { role: "system", content: SYSTEM_PROMPT },
+      { role: "system", content: systemPrompt },
       { role: "user", content: `Passages:\n\n${context}\n\n---\n\nQuestion: ${question}` },
     ],
     max_tokens: 700,
-    temperature: 0.2,
+    temperature: 0.15,
   });
 
   return result.response
@@ -267,7 +336,7 @@ async function answer(env, question, passages) {
  * the same reason.
  */
 async function rerank(env, question, passages) {
-  if (passages.length <= 1) return passages;
+  if (passages.length <= 1) return { passages, topScore: null };
 
   try {
     const result = await env.AI.run(env.RERANK_MODEL, {
@@ -278,7 +347,7 @@ async function rerank(env, question, passages) {
     });
 
     const scored = result?.response;
-    if (!Array.isArray(scored) || !scored.length) return passages;
+    if (!Array.isArray(scored) || !scored.length) return { passages, topScore: null };
 
     const reordered = scored
       .filter((s) => Number.isInteger(s.id) && passages[s.id])
@@ -287,10 +356,18 @@ async function rerank(env, question, passages) {
     // Anything the model did not return keeps its place at the back rather
     // than being dropped — a missing score is not evidence of irrelevance.
     const seen = new Set(reordered);
-    return [...reordered, ...passages.filter((p) => !seen.has(p))];
+    const finalOrder = [...reordered, ...passages.filter((p) => !seen.has(p))];
+
+    // The reranker's OWN judgement of relevance, kept for answer() to use as a
+    // caution signal. First pass, not a calibrated threshold: measured on one
+    // real query, a genuinely relevant passage scored 0.0032 against ~0.00004
+    // for an irrelevant one, roughly two orders of magnitude apart. Worth
+    // tightening once real usage gives a broader sample.
+    const topScore = scored.reduce((max, s) => Math.max(max, s.score ?? -Infinity), -Infinity);
+    return { passages: finalOrder, topScore: Number.isFinite(topScore) ? topScore : null };
   } catch (error) {
     console.log("rerank failed, keeping fused order:", error.message);
-    return passages;
+    return { passages, topScore: null };
   }
 }
 
@@ -300,17 +377,21 @@ async function handleAsk(env, question) {
   const started = Date.now();
 
   const vector = await embed(env, question);
-  const [semantic, keyword] = await Promise.all([
+  const [semantic, keyword, codeMatch] = await Promise.all([
     semanticSearch(env, vector),
     keywordSearch(env, question),
+    exactCodeSearch(env, question),
   ]);
 
+  // An exact code match goes to the FRONT, ahead of the fused ranking — see
+  // exactCodeSearch() for why fuzzy search alone misses these.
+  //
   // Load a wider pool than is needed, because de-duplication removes some.
   // Trimming to CONTEXT first would leave fewer than CONTEXT distinct sources.
-  const ranked = fuse(semantic, keyword).slice(0, POOL);
+  const ranked = [...new Set([...codeMatch, ...fuse(semantic, keyword)])].slice(0, POOL);
   const pool = await loadPassages(env, ranked);
   const deduped = collapseLanguages(pool);
-  const relevant = await rerank(env, question, deduped);
+  const { passages: relevant, topScore } = await rerank(env, question, deduped);
   const passages = preferPrimary(relevant).slice(0, CONTEXT);
 
   if (!passages.length) {
@@ -318,11 +399,11 @@ async function handleAsk(env, question) {
       question,
       answer: "No relevant passages were found in the corpus.",
       citations: [],
-      searched: { semantic: semantic.length, keyword: keyword.length },
+      searched: { semantic: semantic.length, keyword: keyword.length, codeMatch: codeMatch.length },
     };
   }
 
-  const text = await answer(env, question, passages);
+  const text = await answer(env, question, passages, topScore);
 
   return {
     question,
@@ -401,6 +482,7 @@ export default {
         scope: "ISA session documents, and other material verified present on isa.org.jm",
       });
     } catch (error) {
+      console.error("handler error:", error.stack || error.message);
       return json({ error: error.message }, 500);
     }
   },
