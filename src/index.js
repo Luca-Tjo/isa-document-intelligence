@@ -178,6 +178,103 @@ async function exactCodeSearch(env, question) {
   }
 }
 
+// Common words that carry no topic signal — kept short and generic on purpose;
+// this is a coarse net for CANDIDATES, not a precision filter, since anything
+// it catches only gets a chance in front of the reranker, never a free pass.
+const STOPWORDS = new Set([
+  "what", "is", "the", "of", "in", "a", "an", "and", "or", "to", "for",
+  "this", "that", "be", "has", "have", "does", "do", "with", "on", "by",
+  "are", "was", "were", "been", "its", "it", "as", "at", "into", "about",
+]);
+
+function significantWords(text) {
+  return new Set((text.toLowerCase().match(/[a-z]{4,}/g) || [])
+    .filter((w) => !STOPWORDS.has(w)));
+}
+
+/**
+ * Find the latest revision of any "living document" — a text that keeps
+ * getting reissued (Rev.1, Rev.2, Rev.3…) — whose subject overlaps with the
+ * question, and give it a chance to be judged even when no code is named.
+ *
+ * WHY THIS EXISTS
+ * ----------------
+ * "What is the current status of the draft exploitation regulations?" never
+ * retrieves ISBA/31/C/CRP.1/Rev.3 — the actual current text — because dense
+ * embedding cannot tell "the current one" apart from its own history (see
+ * preferLatestRevision()'s docstring; VersionRAG measures plain retrieval at
+ * ~58% on this exact class of question). exactCodeSearch() solves this when a
+ * code is named outright; this is the same idea for when it is not — matched
+ * by topic-word overlap against a family's own title, not a hardcoded list of
+ * "important" documents. A revision series becomes a candidate automatically
+ * the moment it earns a second dated revision; nothing here names ISA's Mining
+ * Code specifically.
+ *
+ * WHY THIS IS SAFE TO GET WRONG SOMETIMES
+ * -----------------------------------------
+ * Generic Mining Code vocabulary ("draft", "regulations", "exploitation")
+ * means more than one family can share 2+ words with a question — measured on
+ * real data, the current-status question matches 4 families, not 1. That is
+ * fine: this only ADDS distinct candidates to the pool, it forces nothing
+ * into the final answer. The cross-encoder reranker still makes the real
+ * relevance call, exactly as it does for every other candidate — a wrong
+ * guess here costs nothing beyond an unused slot in the pool.
+ */
+async function flagshipAnchorSearch(env, question) {
+  const qWords = significantWords(question);
+  if (!qWords.size) return [];
+
+  let rows;
+  try {
+    const result = await env.DB.prepare(`
+      SELECT DISTINCT code, label, pubdate FROM chunks
+      WHERE tier != 'secondary' AND pubdate IS NOT NULL
+        AND (code LIKE '%/Rev.%' OR code LIKE '%/Add.%' OR code LIKE '%/Corr.%')
+    `).all();
+    rows = result.results;
+  } catch {
+    return [];               // a query fault must not break the answer
+  }
+
+  const byBase = new Map();
+  for (const row of rows) {
+    const base = baseCode(row.code);
+    if (!base) continue;
+    if (!byBase.has(base)) byBase.set(base, []);
+    byBase.get(base).push(row);
+  }
+
+  const scored = [];
+  for (const entries of byBase.values()) {
+    // A "living document" needs at least two dated revisions on record —
+    // a single Rev.1 with no earlier dated sibling proves nothing about it
+    // being an ongoing, actively-revised series.
+    const distinctCodes = new Set(entries.map((e) => e.code));
+    if (distinctCodes.size < 2) continue;
+    const latest = entries.reduce((a, b) => (b.pubdate > a.pubdate ? b : a));
+    const titleWords = significantWords(latest.label || "");
+    let overlap = 0;
+    for (const w of qWords) if (titleWords.has(w)) overlap++;
+    if (overlap >= 2) scored.push({ code: latest.code, overlap });
+  }
+  if (!scored.length) return [];
+
+  // Capped: the best few matches only, so a loosely-related family cannot
+  // crowd out the pool the way the whole point of this fix is to prevent.
+  const codes = scored.sort((a, b) => b.overlap - a.overlap)
+    .slice(0, 3).map((s) => s.code);
+
+  try {
+    const placeholders = codes.map(() => "?").join(",");
+    const { results } = await env.DB.prepare(
+      `SELECT chunk_id FROM chunks WHERE code IN (${placeholders}) LIMIT 24`,
+    ).bind(...codes).all();
+    return results.map((r) => r.chunk_id);
+  } catch {
+    return [];
+  }
+}
+
 async function keywordSearch(env, question) {
   // FTS5 needs a bare term list; punctuation in a document code would be read
   // as query syntax.
@@ -511,18 +608,21 @@ async function handleAsk(env, question) {
   const started = Date.now();
 
   const vector = await embed(env, question);
-  const [semantic, keyword, codeMatch] = await Promise.all([
+  const [semantic, keyword, codeMatch, flagship] = await Promise.all([
     semanticSearch(env, vector),
     keywordSearch(env, question),
     exactCodeSearch(env, question),
+    flagshipAnchorSearch(env, question),
   ]);
 
-  // An exact code match goes to the FRONT, ahead of the fused ranking — see
-  // exactCodeSearch() for why fuzzy search alone misses these.
+  // Exact code matches and flagship anchors go to the FRONT, ahead of the
+  // fused ranking — see exactCodeSearch() and flagshipAnchorSearch() for why
+  // fuzzy search alone misses these.
   //
   // Load a wider pool than is needed, because de-duplication removes some.
   // Trimming to CONTEXT first would leave fewer than CONTEXT distinct sources.
-  const ranked = [...new Set([...codeMatch, ...fuse(semantic, keyword)])].slice(0, POOL);
+  const ranked = [...new Set([...codeMatch, ...flagship, ...fuse(semantic, keyword)])]
+    .slice(0, POOL);
   const pool = await loadPassages(env, ranked);
   const deduped = collapseLanguages(pool);
   const { passages: relevant, topScore } = await rerank(env, question, deduped);
@@ -540,7 +640,7 @@ async function handleAsk(env, question) {
       question,
       answer: "No relevant passages were found in the corpus.",
       citations: [],
-      searched: { semantic: semantic.length, keyword: keyword.length, codeMatch: codeMatch.length },
+      searched: { semantic: semantic.length, keyword: keyword.length, codeMatch: codeMatch.length, flagship: flagship.length },
     };
   }
 
@@ -554,6 +654,8 @@ async function handleAsk(env, question) {
     searched: {
       semantic: semantic.length,
       keyword: keyword.length,
+      codeMatch: codeMatch.length,
+      flagship: flagship.length,
       pooled: pool.length,
       afterDuplicateLanguages: passages.length,
       primary: passages.filter((p) => p.tier !== "secondary").length,
