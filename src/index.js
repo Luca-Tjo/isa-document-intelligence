@@ -43,8 +43,22 @@ const CORS = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
-const TOP_K = 24;          // candidates from each search before merging
-const POOL = 40;           // fused candidates loaded before de-duplication
+// TOP_K and POOL widened 2026-08-31 from 24/40. This corpus holds dozens of
+// near-identical Mining Code drafts (CRP.1, CRP.2, CRP.3... each with its own
+// Rev.1, Rev.2...), so a genuinely correct passage regularly loses to a
+// textually similar SIBLING draft in pure embedding similarity — confirmed
+// directly on two real questions: ISBA/28/C/IWG/ENV/CRP.3 (fixed separately
+// by exact code matching) and, with no code to match on, the actual CURRENT
+// text of the draft exploitation regulations, ISBA/31/C/CRP.1/Rev.3, which
+// never entered the top 24 at all despite being exactly what "current status
+// of the draft regulations" should return. bge-reranker-base is a cross-
+// encoder — it reads the full question against each passage and is far better
+// at this judgement than embedding similarity, but it can only judge what it
+// is shown. Widening give it a fairer set of candidates to choose from.
+// Reranking cost is dominated by passage count, and even at this width it
+// remains a small fraction of a cent per question.
+const TOP_K = 50;          // candidates from each search before merging
+const POOL = 70;           // fused candidates loaded before de-duplication
 const CONTEXT = 8;         // passages actually shown to the model
 const RERANK_CHARS = 1200; // per passage sent to the cross-encoder
 const RRF_K = 60;          // Reciprocal Rank Fusion constant
@@ -75,12 +89,29 @@ Rules:
   rather than stating it as fact.
 - Cite the document code in brackets after each claim, e.g. [ISBA/27/C/4].
 - If the passages do not contain the answer, say so plainly. Do not draw on outside knowledge.
-- A passage MENTIONING something is not the same as it ANSWERING the question about that
-  thing. If a passage names Nepal as a member state but does not state its capital, and the
-  question asks for the capital, the correct answer is "the passages do not state this" -
-  even though you may know the answer yourself. Filling a gap from your own knowledge is
-  the one failure mode this tool cannot afford, because every answer is presented as drawn
-  from the Authority's own documents.
+- These are two DIFFERENT failures, and only one of them is forbidden:
+  (1) INVENTING a fact that appears nowhere in the passages, filled in from your own training —
+      forbidden, always. A passage MENTIONING something is not the same as it ANSWERING the
+      question about that thing: if a passage names Nepal as a member state but does not state
+      its capital, and the question asks for the capital, say "the passages do not state this" -
+      even though you may know the answer yourself.
+  (2) SYNTHESISING an answer that IS genuinely supported by the passages, just not in the exact
+      wording of the question — required, not forbidden. If a passage says "regulations for
+      exploitation are currently under development" and the question asks about their status,
+      that passage DOES answer it, even though it never repeats the question's phrasing back.
+      Combine and paraphrase across passages where that produces a real answer grounded in
+      them. Do not withhold an answer that the passages plainly support just because no single
+      sentence states it in those exact words.
+  If unsure which of the two you are looking at, ask: does this claim trace back to something
+  actually written in a passage? If yes, say it, even if it took inference to see it. If no,
+  say the passages do not state it.
+- A question can be phrased slightly differently from how a document describes itself — e.g.
+  asking about "draft exploration regulations" when the passages actually discuss exploration
+  contract status and exploitation regulations under development. Do not refuse the whole
+  question because of that mismatch. Use whatever passages address the real underlying topic,
+  answer with what they say, and only flag the terminology gap in passing if it matters -
+  never as a reason to give a one-line non-answer when substantive, on-topic material is right
+  there in front of you.
 - Be concise and factual. Quote exact figures and dates where they appear.
 - British English.`;
 
@@ -231,6 +262,89 @@ function collapseLanguages(passages) {
 }
 
 /**
+ * Strip trailing revision/addendum/corrigendum markers to find a document's
+ * REVISION FAMILY — ISBA/31/C/19/Rev.1 and ISBA/31/C/19 share the family
+ * "ISBA/31/C/19"; a chain like ".../Rev.1/Corr.1" strips down to the same root.
+ */
+function baseCode(code) {
+  if (!code) return null;
+  return code.replace(/(?:\/(?:Rev|Add|Corr)\.\d+)+$/i, "");
+}
+
+/**
+ * When more than one revision of the SAME document lands in the answer pool,
+ * prefer the one dated most recently.
+ *
+ * WHY THIS EXISTS
+ * ----------------
+ * Found directly on 2026-09-01: "the most recent revision of the Council's
+ * draft regulations text" retrieved both ISBA/31/C/19 and ISBA/31/C/19/Rev.1
+ * — the earlier version and the one that supersedes it — with no preference
+ * given to the one that actually IS current. Traced to a documented pattern:
+ * dense retrieval treats near-identical revisions of the same text as
+ * interchangeable, because their embeddings are nearly indistinguishable
+ * without an explicit time signal (see the VersionRAG paper — plain retrieval
+ * scores ~58% on exactly this class of question).
+ *
+ * WHY THIS IS A REORDER, NOT A COLLAPSE
+ * --------------------------------------
+ * collapseLanguages() safely discards duplicates because a translation is
+ * guaranteed to carry the same content. A REVISION carries no such guarantee
+ * — regulations get renumbered, sections added or removed between drafts, so
+ * page 5 of Rev.1 is not "the same content" as page 5 of Rev.3. Discarding an
+ * older revision's passage outright risks losing something a later revision
+ * genuinely changed or removed. This only REORDERS candidates the reranker
+ * already judged relevant — nothing is discarded, so a recency preference
+ * never overrides a real relevance judgement, only breaks a tie within it.
+ *
+ * Passages with no code, whose family has only one member present, or whose
+ * dates are missing, keep their existing slot exactly. ISO-format dates
+ * (YYYY-MM-DD) compare correctly as plain strings.
+ *
+ * NOT implemented as Array.sort with a comparator returning 0 for unrelated
+ * pairs — tried that first, and it silently failed. sort()'s algorithm does
+ * not compare every pair; for two elements separated by others it treats as
+ * "equal", it can skip comparing them directly and never correct their
+ * relative order. Confirmed with a unit test before this shipped: the exact
+ * ISBA/31/C/19 / Rev.1 case kept the OLDER one first. Fixed by finding the
+ * exact slots a family occupies and refilling only those, in place — no
+ * reliance on sort() inferring an order it was never shown.
+ */
+function preferLatestRevision(passages) {
+  const latestByFamily = new Map();
+  for (const passage of passages) {
+    const family = baseCode(passage.code);
+    if (!family || !passage.pubdate) continue;
+    const current = latestByFamily.get(family);
+    if (!current || passage.pubdate > current) latestByFamily.set(family, passage.pubdate);
+  }
+
+  const familyPositions = new Map();
+  passages.forEach((passage, index) => {
+    const family = baseCode(passage.code);
+    if (family && latestByFamily.has(family)) {
+      if (!familyPositions.has(family)) familyPositions.set(family, []);
+      familyPositions.get(family).push(index);
+    }
+  });
+
+  const result = [...passages];
+  for (const [family, positions] of familyPositions) {
+    if (positions.length < 2) continue;   // nothing to reorder
+    const latest = latestByFamily.get(family);
+    const members = positions.map((index) => passages[index]);
+    // The newest member takes the family's best (earliest) slot; everything
+    // else keeps its original relative order in the slots that remain.
+    const reordered = [
+      ...members.filter((p) => p.pubdate === latest),
+      ...members.filter((p) => p.pubdate !== latest),
+    ];
+    positions.forEach((slot, k) => { result[slot] = reordered[k]; });
+  }
+  return result;
+}
+
+/**
  * Primary passages first, secondary ones filling only the remaining slots.
  *
  * A STABLE sort: within each tier, the existing relevance order (from Reciprocal
@@ -290,9 +404,12 @@ async function answer(env, question, passages, topScore) {
   const lowConfidence = topScore !== null && topScore < LOW_CONFIDENCE;
   const systemPrompt = lowConfidence
     ? `${SYSTEM_PROMPT}\n\nNone of the retrieved passages scored as strongly relevant to ` +
-      `this specific question. Treat that as a signal, not a formality: check twice before ` +
-      `stating anything, and if the exact fact asked is not written in a passage, say so ` +
-      `plainly rather than reasoning your way to a plausible-sounding answer.`
+      `this specific question. Treat that as a reason for care, not a reason to withhold an ` +
+      `answer the passages do support: if, having read them, a claim genuinely traces back to ` +
+      `something written there, state it — inference from real content is expected. What this ` +
+      `signal warns against is the other failure: reaching past the passages for a plausible ` +
+      `answer they do not actually support. If nothing in them addresses the question at all, ` +
+      `say so plainly.`
     : SYSTEM_PROMPT;
 
   const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
@@ -392,7 +509,7 @@ async function handleAsk(env, question) {
   const pool = await loadPassages(env, ranked);
   const deduped = collapseLanguages(pool);
   const { passages: relevant, topScore } = await rerank(env, question, deduped);
-  const passages = preferPrimary(relevant).slice(0, CONTEXT);
+  const passages = preferPrimary(preferLatestRevision(relevant)).slice(0, CONTEXT);
 
   if (!passages.length) {
     return {
