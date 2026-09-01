@@ -345,13 +345,30 @@ function preferLatestRevision(passages) {
 }
 
 /**
- * Primary passages first, secondary ones filling only the remaining slots.
+ * Primary passages listed first among whichever passages already made the cut.
  *
- * A STABLE sort: within each tier, the existing relevance order (from Reciprocal
- * Rank Fusion, already applied before this runs) is untouched. Secondary passages
- * are not discarded — Luca asked for comments and consultation submissions to stay
- * searchable — but a secondary result never displaces a primary one that would
- * otherwise have made the cut.
+ * CHANGED 2026-09-01 — this used to run BEFORE slicing to CONTEXT, which meant
+ * a secondary passage could never displace a primary one "that would otherwise
+ * have made the cut", full stop. Found exactly why that is now wrong: asked
+ * what geographic coordinates Panama submitted, the single best-scoring
+ * passage in the whole search — a cross-encoder relevance score of 0.55, the
+ * highest measured all week, genuinely the answer — was discarded outright.
+ * `searched` showed primary: 8, secondary: 0: eight weakly-relevant primary
+ * passages filled every slot ahead of it purely on tier, none of them a
+ * better match by the reranker's own judgement.
+ *
+ * That blanket rule predates the reranker. Before a cross-encoder existed to
+ * judge relevance directly, biasing toward primary was a reasonable corrective
+ * heuristic over a much weaker fusion-only ranking. It is a liability now that
+ * a properly-calibrated relevance judgement exists and gets overridden by it.
+ *
+ * The safety concern behind the original rule stands and is unaffected: a
+ * comment must never be presented as the Authority's own position. That is
+ * enforced in the PROMPT (the [SECONDARY] tag and the instruction to attribute
+ * — "Germany commented that…" not stated as fact), not by hiding the passage
+ * from the model. Tier now only decides display ORDER among whichever
+ * passages the reranker already chose, applied AFTER slicing to CONTEXT — so
+ * it can no longer cause a passage to be dropped, only listed second.
  */
 function preferPrimary(passages) {
   return [...passages].sort((a, b) => {
@@ -509,7 +526,14 @@ async function handleAsk(env, question) {
   const pool = await loadPassages(env, ranked);
   const deduped = collapseLanguages(pool);
   const { passages: relevant, topScore } = await rerank(env, question, deduped);
-  const passages = preferPrimary(preferLatestRevision(relevant)).slice(0, CONTEXT);
+  // Recency reorder runs on the FULL candidate list — it needs every revision
+  // family member visible to promote the latest one, including ones sitting
+  // just past the CONTEXT cutoff. Slice to CONTEXT on genuine relevance +
+  // recency order ONLY, THEN apply the primary/secondary display preference —
+  // reversed from the previous order on 2026-09-01, see preferPrimary()'s
+  // docstring for why tier can no longer decide what gets shown, only how
+  // whatever was chosen gets listed.
+  const passages = preferPrimary(preferLatestRevision(relevant).slice(0, CONTEXT));
 
   if (!passages.length) {
     return {
