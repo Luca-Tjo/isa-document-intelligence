@@ -526,7 +526,7 @@ async function answer(env, question, passages, topScore) {
       `say so plainly.`
     : SYSTEM_PROMPT;
 
-  const result = await env.AI.run("@cf/meta/llama-3.1-8b-instruct-fp8", {
+  const result = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: `Passages:\n\n${context}\n\n---\n\nQuestion: ${question}` },
