@@ -526,18 +526,41 @@ async function answer(env, question, passages, topScore) {
       `say so plainly.`
     : SYSTEM_PROMPT;
 
-  const result = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-    messages: [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: `Passages:\n\n${context}\n\n---\n\nQuestion: ${question}` },
-    ],
-    max_tokens: 700,
-    temperature: 0.15,
-  });
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: `Passages:\n\n${context}\n\n---\n\nQuestion: ${question}` },
+  ];
 
-  return result.response
-      || result.choices?.[0]?.message?.content
-      || "No answer was produced.";
+  // Retried ONLY on a genuinely EMPTY response — never on a real answer, and a
+  // legitimate "the passages do not state this" refusal IS a real answer: the
+  // model wrote actual text, it just correctly declined to invent a fact past
+  // what the passages support. Retrying that would just be second-guessing a
+  // correct refusal, which is not what this guards against.
+  //
+  // What it guards against: confirmed live on 2026-09-01, testing a reasoning-
+  // heavy model — its internal "thinking" before writing an answer can consume
+  // the whole response budget, so nothing is ever written. The exact same
+  // question, asked twice in a row, produced a real answer once and came back
+  // completely empty the other time. Bounded to 3 tries so a model that is
+  // reliably broken still fails cleanly rather than retrying forever — this is
+  // a safety net for that class of failure, not a quality-improvement scheme,
+  // and on the model actually in production it should essentially never fire.
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      const result = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+        messages,
+        max_tokens: 700,
+        temperature: 0.15,
+      });
+      const text = result.response || result.choices?.[0]?.message?.content;
+      if (text && text.trim()) return text;
+      console.log(`answer attempt ${attempt} of ${MAX_ATTEMPTS} came back empty`);
+    } catch (error) {
+      console.log(`answer attempt ${attempt} of ${MAX_ATTEMPTS} failed:`, error.message);
+    }
+  }
+  return "No answer was produced.";
 }
 
 /**
