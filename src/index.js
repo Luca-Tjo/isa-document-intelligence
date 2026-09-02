@@ -507,6 +507,31 @@ function citationsFor(passages) {
 // saying so. Reproduced 5 times: 1 of 5 hallucinated an answer outright.
 const LOW_CONFIDENCE = 0.001;
 
+// Which model answers, and the settings IT specifically needs — not shared
+// blindly across models, because they need different things.
+//
+// gpt-oss-120b is a REASONING model: it writes invisible "thinking" tokens
+// before its visible answer, out of the SAME token budget as max_tokens.
+// Tested live on 2026-09-01 against 20 real questions: 30% of its answers
+// stopped mid-sentence at the 700-token cap tuned for the non-reasoning model
+// actually in production. Traced to the cause, not guessed at — Cloudflare
+// exposes a `reasoning.effort` control (low/medium/high, default medium) for
+// this model family. Measured directly: even "low" effort still hit the same
+// cap on a demanding 3-topic prompt (700 completion tokens, cut off mid-word).
+// "Low" effort AND a bigger budget together were needed — verified at
+// max_tokens 1400 the same prompt completed cleanly (finish_reason "stop", a
+// real full stop), where 700 and 1000 both still truncated at either effort
+// setting alone.
+//
+// llama-3.3-70b has no reasoning phase, so it gets no such setting and keeps
+// the tighter, cheaper budget that has never once produced a truncated or
+// empty answer across every test run so far.
+const MODEL_CONFIG = {
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { maxTokens: 700, reasoningEffort: null },
+  "@cf/openai/gpt-oss-120b": { maxTokens: 1400, reasoningEffort: "low" },
+};
+const ANSWER_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
 async function answer(env, question, passages, topScore) {
   const context = passages
     .map((p, i) => {
@@ -545,14 +570,20 @@ async function answer(env, question, passages, topScore) {
   // reliably broken still fails cleanly rather than retrying forever — this is
   // a safety net for that class of failure, not a quality-improvement scheme,
   // and on the model actually in production it should essentially never fire.
+  const config = MODEL_CONFIG[ANSWER_MODEL] || { maxTokens: 700, reasoningEffort: null };
+  const requestBody = {
+    messages,
+    max_tokens: config.maxTokens,
+    temperature: 0.15,
+  };
+  if (config.reasoningEffort) {
+    requestBody.reasoning = { effort: config.reasoningEffort };
+  }
+
   const MAX_ATTEMPTS = 3;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const result = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
-        messages,
-        max_tokens: 700,
-        temperature: 0.15,
-      });
+      const result = await env.AI.run(ANSWER_MODEL, requestBody);
       const text = result.response || result.choices?.[0]?.message?.content;
       if (text && text.trim()) return text;
       console.log(`answer attempt ${attempt} of ${MAX_ATTEMPTS} came back empty`);
