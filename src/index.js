@@ -148,6 +148,59 @@ async function embed(env, question) {
   return result.data[0];
 }
 
+// Complementary to expandForRetrieval(), not a replacement — that's a cheap
+// static dictionary for known acronyms; this is a small, fast LLM call that
+// rewrites the question into a neutral search query, targeting a DIFFERENT
+// failure than any acronym miss: a question's own grammatical framing can
+// bias retrieval toward one assumed answer. Traced directly to "When will
+// the REMP for the Mid-Atlantic Ridge be published?" retrieving only
+// draft/in-progress material — the real answer was that it had ALREADY been
+// published, but "when will X be published" reads, to both an embedding and
+// a keyword match, as a question about something not-yet-published, so
+// documents that themselves discuss upcoming publication out-competed the
+// finished plan. "Has X been published" or "Is X available" would have hit
+// the same bias in the other direction. The fix is to strip the tense/status
+// assumption before retrieval, not to guess which assumption is right.
+//
+// Additive, never a replacement for the direct search: its results get
+// fused alongside the original query's, so a bad or failed rewrite can only
+// add noise to the candidate pool, never remove a signal the un-rewritten
+// query already had. Runs on a small, fast model — this is a reformulation
+// task, not one that needs the answering model's quality.
+// Checked against the live catalogue before hardcoding — this project has
+// been bitten by silent Workers AI model deprecations before (see the
+// ANSWER_MODEL history). "@cf/meta/llama-3.1-8b-instruct" (no "-fp8") is
+// gone; this is its current available replacement.
+const REWRITE_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8";
+const REWRITE_SYSTEM = `Rewrite the user's question into a short, neutral search query for retrieving documents from an International Seabed Authority (ISA) records corpus.
+
+Rules:
+- Keep the core topic, entities, place names, and any document types or codes named.
+- Strip the question's grammatical framing entirely, especially any assumption about STATUS or TIMING. "When will X be published", "Has X been published", and "Is X available yet" must all produce the SAME neutral query about X's topic — never bias toward "not yet done" or any other assumed status, since the real answer might be the opposite of what the question assumes.
+- If you recognise an acronym, add its expansion alongside it, don't replace it.
+- Output ONLY the rewritten query on one line. No explanation, no quotes.`;
+
+async function rewriteQuery(env, question) {
+  try {
+    const result = await env.AI.run(REWRITE_MODEL, {
+      messages: [
+        { role: "system", content: REWRITE_SYSTEM },
+        { role: "user", content: question },
+      ],
+      max_tokens: 80,
+      temperature: 0,
+    });
+    const text = (result.response || "").trim();
+    // A rewrite that came back empty, or that just echoed the original
+    // question verbatim, adds nothing a second retrieval pass wouldn't
+    // already do for free — skip it rather than pay for a no-op call.
+    return text && text.toLowerCase() !== question.trim().toLowerCase() ? text : null;
+  } catch (error) {
+    console.log("query rewrite failed, continuing without it:", error.message);
+    return null;
+  }
+}
+
 async function semanticSearch(env, vector) {
   const found = await env.VECTORIZE.query(vector, {
     topK: TOP_K,
@@ -835,13 +888,29 @@ async function handleAsk(env, question, history) {
   // model still sees, answers, and echoes back the user's actual wording;
   // this never appears in the prompt, history, or anything displayed.
   const retrievalQuery = expandForRetrieval(question);
-  const vector = await embed(env, retrievalQuery);
-  const [semantic, keyword, codeMatch, flagship] = await Promise.all([
-    semanticSearch(env, vector),
-    keywordSearch(env, retrievalQuery),
+
+  // The rewrite call runs CONCURRENTLY with the direct search, not before
+  // it — the direct search never waits on it. If a rewrite comes back, a
+  // SECOND, independent search pass runs on it and gets fused in below; if
+  // it fails or is skipped, the direct search results are untouched.
+  const [vector, rewritten, codeMatch, flagship] = await Promise.all([
+    embed(env, retrievalQuery),
+    rewriteQuery(env, question),
     exactCodeSearch(env, question),
     flagshipAnchorSearch(env, question),
   ]);
+  const [semantic, keyword] = await Promise.all([
+    semanticSearch(env, vector),
+    keywordSearch(env, retrievalQuery),
+  ]);
+  let rewrittenSemantic = [], rewrittenKeyword = [];
+  if (rewritten) {
+    const rewrittenVector = await embed(env, rewritten);
+    [rewrittenSemantic, rewrittenKeyword] = await Promise.all([
+      semanticSearch(env, rewrittenVector),
+      keywordSearch(env, rewritten),
+    ]);
+  }
 
   // Exact code matches and flagship anchors go to the FRONT, ahead of the
   // fused ranking — see exactCodeSearch() and flagshipAnchorSearch() for why
@@ -849,8 +918,10 @@ async function handleAsk(env, question, history) {
   //
   // Load a wider pool than is needed, because de-duplication removes some.
   // Trimming to CONTEXT first would leave fewer than CONTEXT distinct sources.
-  const ranked = [...new Set([...codeMatch, ...flagship, ...fuse(semantic, keyword)])]
-    .slice(0, POOL);
+  const ranked = [...new Set([
+    ...codeMatch, ...flagship,
+    ...fuse(semantic, keyword, rewrittenSemantic, rewrittenKeyword),
+  ])].slice(0, POOL);
   const pool = await loadPassages(env, ranked);
   const deduped = collapseLanguages(pool);
   const { passages: relevant, topScore } = await rerank(env, question, deduped);
@@ -868,7 +939,12 @@ async function handleAsk(env, question, history) {
       question,
       answer: "No relevant passages were found in the corpus.",
       citations: [],
-      searched: { semantic: semantic.length, keyword: keyword.length, codeMatch: codeMatch.length, flagship: flagship.length },
+      searched: {
+        semantic: semantic.length, keyword: keyword.length,
+        codeMatch: codeMatch.length, flagship: flagship.length,
+        rewritten: rewritten || null,
+        rewrittenSemantic: rewrittenSemantic.length, rewrittenKeyword: rewrittenKeyword.length,
+      },
     };
   }
 
@@ -890,6 +966,9 @@ async function handleAsk(env, question, history) {
       keyword: keyword.length,
       codeMatch: codeMatch.length,
       flagship: flagship.length,
+      rewritten: rewritten || null,
+      rewrittenSemantic: rewrittenSemantic.length,
+      rewrittenKeyword: rewrittenKeyword.length,
       pooled: pool.length,
       afterDuplicateLanguages: passages.length,
       primary: passages.filter((p) => p.tier !== "secondary").length,
