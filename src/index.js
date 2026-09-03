@@ -1068,12 +1068,18 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
     background: linear-gradient(90deg, var(--navy), var(--teal-light), var(--glow));
   }
   .brand-mark {
-    width: 50px; height: 50px; flex: 0 0 auto; border-radius: 50%; overflow: hidden;
+    /* The seal PNG's "white" wreath/text is actually a transparent knockout,
+       not opaque white paint — confirmed by sampling its alpha channel
+       directly (~30% of pixels are fully transparent where the linework
+       is). It was designed to sit on a white page: on our navy background
+       the transparent parts just show navy through, and the whole design
+       disappears. A WHITE mount, not navy, is what makes it read correctly. */
+    width: 68px; height: 68px; flex: 0 0 auto; border-radius: 50%; overflow: hidden;
     box-shadow: 0 0 0 2px #fff, 0 0 0 3px var(--rule), 0 2px 6px rgba(4,49,106,.18);
     position: relative; z-index: 1;
-    display: flex; align-items: center; justify-content: center; background: var(--navy);
+    display: flex; align-items: center; justify-content: center; background: #fff;
   }
-  .brand-mark img { width: 100%; height: 100%; object-fit: cover; }
+  .brand-mark img { width: 100%; height: 100%; object-fit: contain; }
   header .brand-text { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 1px; }
   header h1 {
     font-family: "Space Grotesk", "Inter", sans-serif; font-size: 19px; margin: 0;
