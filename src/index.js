@@ -87,6 +87,17 @@ Rules:
 - Prefer PRIMARY passages. If a claim rests on a SECONDARY passage, say whose view it is
   rather than presenting it as the Authority's position — e.g. "Germany commented that..."
   rather than stating it as fact.
+- A passage may carry a SECOND tag, DECISION or NARRATIVE — both are still PRIMARY, this is a
+  different distinction. DECISION marks the operative record itself: a Decision of the Council
+  or Assembly, the thing that actually happened. NARRATIVE marks a document that discusses or
+  reviews that same kind of event from a step removed — an Annual Report, a Statement of the
+  President, a workshop report. Both are legitimate, citable sources, and a NARRATIVE passage
+  is often the ONLY place real operational detail lives (contribution figures, board members,
+  implementation status) that a terse DECISION never states — do not withhold that detail.
+  But when a DECISION passage and a NARRATIVE passage address the SAME point, lead with what
+  the DECISION states and bring in the NARRATIVE passage afterward for elaboration or context,
+  clearly as elaboration — never let a narrative account substitute for, or be cited ahead of,
+  the operative decision it is describing.
 - Cite the document's actual code in brackets to support a claim, e.g. [ISBA/27/C/4]. If a
   passage has no code, cite its title in brackets instead, e.g. [Report of the Secretary-General].
   This supports what you write — it is not a checklist to append to every clause. Write in full,
@@ -728,6 +739,67 @@ function preferExactSession(passages, question) {
 }
 
 /**
+ * Display-order safety net for documentRole() — see that function's
+ * docstring for the full reasoning. rerank()'s own boost is what decides
+ * WHICH passages survive into the final CONTEXT slice; this just makes sure
+ * a decision-role passage that made it that far is also listed FIRST, even
+ * on the degraded path where rerank() itself failed and passages arrived in
+ * plain fused order. Never drops a narrative-role passage, only lists it
+ * later — Luca's explicit call: both belong in the answer, the decision
+ * just leads.
+ */
+function preferDecisions(passages) {
+  return [...passages].sort((a, b) => {
+    const rank = (p) => {
+      const role = documentRole(p.label);
+      return role === "decision" ? 0 : role === "narrative" ? 2 : 1;
+    };
+    return rank(a) - rank(b);
+  });
+}
+
+/**
+ * Root-caused across several of today's failures, all the same shape: a
+ * short, terse, OPERATIVE document (a Decision of the Council/Assembly, the
+ * session's own official record) losing to a longer, discursive document
+ * that merely NARRATES or reviews the same topic (an Annual Report, a
+ * Statement of the President, a workshop report) — the 28th Assembly
+ * question citing the 29th session's Annual Report instead of the 28th's
+ * own decisions; the Partnership Fund question never surfacing the actual
+ * Assembly decision that established it (ISBA/27/A/10), only a Finance
+ * Committee report and an Annual Report discussing it.
+ *
+ * This is a well-documented failure mode in retrieval generally (verbose,
+ * richly-worded passages structurally out-rank terse ones on both embedding
+ * similarity and keyword density, regardless of authority) and has a named
+ * fix in legal-domain RAG specifically: authority-aware ranking, weighting
+ * by a document's place in a hierarchy rather than trusting similarity
+ * alone. `tier` (PRIMARY/SECONDARY) already captures ONE axis of that — the
+ * Authority's own documents vs. outside commentary — but a Finance
+ * Committee report and an actual Council decision are BOTH tier=primary,
+ * so tier alone can't tell them apart. This is that second axis.
+ *
+ * Not a filter, same as every other preference in this file: a "narrative"
+ * document is frequently still the best or only source for genuine detail
+ * (contribution figures, board membership, operational status) a terse
+ * decision never states. Luca's own call: he wants BOTH referenced, the
+ * decision just leading. So this only feeds a ranking BOOST (rerank()) and
+ * a display-order preference (preferDecisions()) — never removes anything.
+ */
+function documentRole(label) {
+  const l = (label || "").toLowerCase();
+  if (/\bdecision of the (council|assembly)\b/.test(l)) return "decision";
+  if (
+    /\breport of the secretary-general\b/.test(l) ||
+    /\bannual report\b/.test(l) ||
+    /\bstatement of the president\b/.test(l) ||
+    /\bworkshop\b/.test(l) ||
+    /\brecommendations of the legal and technical commission\b/.test(l)
+  ) return "narrative";
+  return "neutral";
+}
+
+/**
  * A human-readable category for a citation card, shown instead of the raw
  * "primary"/"secondary" tier — Luca's call: the tier split is real and still
  * drives ordering and the model's attribution rules, but "SECONDARY" reads as
@@ -878,7 +950,12 @@ async function answer(env, question, passages, topScore, history) {
   const context = passages
     .map((p) => {
       const tag = p.tier === "secondary" ? "SECONDARY" : "PRIMARY";
-      return `${tag} — ${p.code || p.label} — page ${p.page}\n${p.text}`;
+      // DECISION/NARRATIVE only shown when documentRole() actually has an
+      // opinion — most passages are neither, and an empty label would just
+      // be noise. See documentRole()'s docstring for what these mean and why.
+      const role = documentRole(p.label);
+      const roleTag = role !== "neutral" ? ` ${role.toUpperCase()}` : "";
+      return `${tag}${roleTag} — ${p.code || p.label} — page ${p.page}\n${p.text}`;
     })
     .join("\n\n---\n\n");
 
@@ -989,7 +1066,29 @@ async function rerank(env, question, passages) {
     const scored = result?.response;
     if (!Array.isArray(scored) || !scored.length) return { passages, topScore: null };
 
-    const reordered = scored
+    // A small, RELATIVE (multiplicative, not additive) boost by document
+    // role — see documentRole()'s docstring for why. Multiplicative because
+    // these scores run small and vary a lot by query (0.0032 for a genuine
+    // match against ~0.00004 for noise, per the note below); a fixed
+    // additive nudge would be meaningless on one query's scale and
+    // overwhelming on another. This can change WHICH passages survive the
+    // CONTEXT cut, not just their order once there — a decision document
+    // that scored respectably but not top-of-pool can get pulled in, rather
+    // than only being reordered among whatever the unboosted score already
+    // picked. Modest multipliers on purpose: this nudges competitiveness,
+    // it does not overrule a reranker score that says a passage is genuinely
+    // far more relevant.
+    const roleBoost = (id) => {
+      const role = documentRole(passages[id] && passages[id].label);
+      if (role === "decision") return 1.4;
+      if (role === "narrative") return 0.85;
+      return 1;
+    };
+    const boosted = [...scored].sort(
+      (a, b) => (b.score ?? -Infinity) * roleBoost(b.id) - (a.score ?? -Infinity) * roleBoost(a.id),
+    );
+
+    const reordered = boosted
       .filter((s) => Number.isInteger(s.id) && passages[s.id])
       .map((s) => passages[s.id]);
 
@@ -1067,7 +1166,7 @@ async function handleAsk(env, question, history) {
   // docstring for why tier can no longer decide what gets shown, only how
   // whatever was chosen gets listed.
   const passages = preferExactSession(
-    preferPrimary(preferLatestRevision(relevant).slice(0, CONTEXT)),
+    preferDecisions(preferPrimary(preferLatestRevision(relevant).slice(0, CONTEXT))),
     question,
   );
 
