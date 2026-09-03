@@ -196,20 +196,36 @@ async function embed(env, question) {
 // ANSWER_MODEL history). "@cf/meta/llama-3.1-8b-instruct" (no "-fp8") is
 // gone; this is its current available replacement.
 const REWRITE_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8";
-const REWRITE_SYSTEM = `Rewrite the user's question into a short, neutral search query for retrieving documents from an International Seabed Authority (ISA) records corpus.
+const REWRITE_SYSTEM = `Rewrite the user's LATEST question into a short, neutral, SELF-CONTAINED search query for retrieving documents from an International Seabed Authority (ISA) records corpus.
 
 Rules:
 - Keep the core topic, entities, place names, and any document types or codes named.
 - Strip the question's grammatical framing entirely, especially any assumption about STATUS or TIMING. "When will X be published", "Has X been published", and "Is X available yet" must all produce the SAME neutral query about X's topic — never bias toward "not yet done" or any other assumed status, since the real answer might be the opposite of what the question assumes.
 - If you recognise an acronym, add its expansion alongside it, don't replace it.
+- You may be shown recent conversation before the question, labelled "Recent conversation". Use it ONLY to fill in something the latest question itself omits but clearly relies on — a region, a topic, an entity established a turn or two ago ("Tell me about APEI 7" after several questions about the CCZ REMP means APEI 7 IN THE CCZ, not some other APEI 7 elsewhere). Never use it to answer a different question than the one actually being asked, and never invent context the conversation doesn't support.
 - Output ONLY the rewritten query on one line. No explanation, no quotes.`;
 
-async function rewriteQuery(env, question) {
+async function rewriteQuery(env, question, history) {
+  // Only the recent QUESTIONS, not full answers — this call is about
+  // resolving what the latest question omits (a region, a topic), which
+  // lives in what was previously ASKED, not in how long an earlier answer
+  // ran. Keeps this cheap and keeps the rewrite model from trying to
+  // summarise prior answers instead of doing its one job.
+  const priorQuestions = Array.isArray(history)
+    ? history
+        .filter((turn) => turn && typeof turn.question === "string")
+        .slice(-2)
+        .map((turn) => turn.question)
+    : [];
+  const userContent = priorQuestions.length
+    ? `Recent conversation (most recent last):\n${priorQuestions.join("\n")}\n\nLatest question to rewrite: ${question}`
+    : question;
+
   try {
     const result = await env.AI.run(REWRITE_MODEL, {
       messages: [
         { role: "system", content: REWRITE_SYSTEM },
-        { role: "user", content: question },
+        { role: "user", content: userContent },
       ],
       max_tokens: 80,
       temperature: 0,
@@ -275,6 +291,62 @@ async function exactCodeSearch(env, question) {
     const { results } = await env.DB.prepare(
       `SELECT chunk_id FROM chunks WHERE ${condition} LIMIT 60`,
     ).bind(...codes).all();
+    return results.map((r) => r.chunk_id);
+  } catch {
+    return [];              // a query fault must not break the answer
+  }
+}
+
+/**
+ * Same reasoning as exactCodeSearch, for a session named in PLAIN LANGUAGE
+ * instead of a document code — "the 23rd session", "28th Assembly session",
+ * "session 22". Traced to two real misses: asked about the 23rd session,
+ * answered from the 22nd; asked about the 28th Assembly, cited an ISBA/29/A/2
+ * document. Both times the RIGHT session's documents were confirmed present
+ * in D1 (ISBA/23/C/1..19, ISBA/28/A/1..18) — this was never a corpus gap.
+ *
+ * WHY session numbers are a genuinely hard case for fuzzy search: every ISA
+ * session covers the same recurring agenda (budget, work programme, Council
+ * decisions...), so a session-22 report and a session-23 report are far more
+ * textually and semantically similar to EACH OTHER than either is to some
+ * unrelated topic — exactly backwards from what ranking needs here. And the
+ * literal ordinal ("23rd") rarely repeats much inside a session's own
+ * documents, which mostly just assume which session they belong to rather
+ * than restating it, so a keyword match on "23rd" is weak while an adjacent
+ * session's document that happens to mention "the 23rd session" in a forward
+ * or backward reference can win the keyword race outright.
+ *
+ * Unlike exactCodeSearch, this can't just grab every chunk code-matching the
+ * session and call it done — a session can span thousands of chunks across
+ * dozens of documents, and an unranked LIMIT would arbitrarily keep whichever
+ * ones SQLite happened to return first, which is no better than the ranking
+ * problem this exists to fix. Instead it re-runs the SAME keyword search as
+ * keywordSearch(), just constrained with `AND code LIKE 'ISBA/<session>/%'`
+ * — so within the guaranteed-right session, the topically best-matching
+ * chunks still win, exactly what plain keywordSearch already does across the
+ * whole corpus.
+ */
+function extractSessionNumber(question) {
+  const ordinal = /\b(\d{1,3})(?:st|nd|rd|th)\s+(?:session|assembly|council|meeting)\b/i.exec(question);
+  if (ordinal) return ordinal[1];
+  const cardinal = /\bsession\s+(\d{1,3})\b/i.exec(question);
+  return cardinal ? cardinal[1] : null;
+}
+
+async function sessionAnchorSearch(env, question) {
+  const session = extractSessionNumber(question);
+  if (!session) return [];
+
+  const terms = buildFtsTerms(question);
+  if (!terms) return [];
+
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT f.chunk_id FROM chunks_fts f
+       JOIN chunks c ON c.chunk_id = f.chunk_id
+       WHERE chunks_fts MATCH ? AND c.code LIKE ?
+       ORDER BY rank LIMIT 60`,
+    ).bind(terms, `ISBA/${session}/%`).all();
     return results.map((r) => r.chunk_id);
   } catch {
     return [];              // a query fault must not break the answer
@@ -417,25 +489,29 @@ async function flagshipAnchorSearch(env, question) {
   }
 }
 
-async function keywordSearch(env, question) {
-  // FTS5 needs a bare term list; punctuation in a document code would be read
-  // as query syntax.
-  //
-  // Traced a real miss on "When will the REMP for the Mid-Atlantic Ridge be
-  // published?": the old filter here was just w.length > 2, which lets
-  // "the", "for", "will", "when" all into the OR query as equal partners to
-  // "REMP" and "Ridge" — an FTS5 OR-match ranks by how many query terms a
-  // row hits, so a document that happens to contain several common words
-  // can out-rank the one real match on the rare, specific term. STOPWORDS
-  // (used elsewhere for the same reason, see significantWords) was never
-  // actually applied here before this fix.
-  const terms = question
+// FTS5 needs a bare term list; punctuation in a document code would be read
+// as query syntax.
+//
+// Traced a real miss on "When will the REMP for the Mid-Atlantic Ridge be
+// published?": the old filter here was just w.length > 2, which lets
+// "the", "for", "will", "when" all into the OR query as equal partners to
+// "REMP" and "Ridge" — an FTS5 OR-match ranks by how many query terms a
+// row hits, so a document that happens to contain several common words
+// can out-rank the one real match on the rare, specific term. STOPWORDS
+// (used elsewhere for the same reason, see significantWords) was never
+// actually applied here before this fix.
+function buildFtsTerms(question) {
+  return question
     .replace(/[^\p{L}\p{N}\s/]/gu, " ")
     .split(/\s+/)
     .filter((w) => w.length > 2 && !STOPWORDS.has(w.toLowerCase()))
     .slice(0, 12)
     .map((w) => `"${w}"`)
     .join(" OR ");
+}
+
+async function keywordSearch(env, question) {
+  const terms = buildFtsTerms(question);
   if (!terms) return [];
 
   try {
@@ -621,6 +697,32 @@ function preferLatestRevision(passages) {
 function preferPrimary(passages) {
   return [...passages].sort((a, b) => {
     const rank = (p) => (p.tier === "secondary" ? 1 : 0);
+    return rank(a) - rank(b);
+  });
+}
+
+/**
+ * When a session number was named in the question, prefer passages whose
+ * own code belongs to that exact session — a display-order preference, same
+ * spirit and same place in the pipeline as preferPrimary, never a filter.
+ *
+ * Exists because sessionAnchorSearch() alone wasn't enough: asked about the
+ * 28th Assembly, session-anchored search correctly pulled in real ISBA/28/...
+ * documents, but ISBA/29/A/2 — the Secretary-General's ANNUAL REPORT, which
+ * by its nature reviews the PRIOR year's session — still led the answer.
+ * Its code says 29, but its content is genuinely, heavily about session 28,
+ * so ordinary relevance ranking has no reason to rank it lower. The reader
+ * (see today's feedback) wants the session's OWN documents first and an
+ * annual report reviewing it, if at all, clearly secondary — that's a
+ * judgement about what kind of document should lead, which only this
+ * exact-match check can make; relevance ranking has no way to know it.
+ */
+function preferExactSession(passages, question) {
+  const session = extractSessionNumber(question);
+  if (!session) return passages;
+  const prefix = `ISBA/${session}/`;
+  return [...passages].sort((a, b) => {
+    const rank = (p) => (p.code && p.code.startsWith(prefix)) ? 0 : 1;
     return rank(a) - rank(b);
   });
 }
@@ -923,11 +1025,12 @@ async function handleAsk(env, question, history) {
   // it — the direct search never waits on it. If a rewrite comes back, a
   // SECOND, independent search pass runs on it and gets fused in below; if
   // it fails or is skipped, the direct search results are untouched.
-  const [vector, rewritten, codeMatch, flagship] = await Promise.all([
+  const [vector, rewritten, codeMatch, flagship, sessionAnchor] = await Promise.all([
     embed(env, retrievalQuery),
-    rewriteQuery(env, question),
+    rewriteQuery(env, question, history),
     exactCodeSearch(env, question),
     flagshipAnchorSearch(env, question),
+    sessionAnchorSearch(env, question),
   ]);
   const [semantic, keyword] = await Promise.all([
     semanticSearch(env, vector),
@@ -942,14 +1045,15 @@ async function handleAsk(env, question, history) {
     ]);
   }
 
-  // Exact code matches and flagship anchors go to the FRONT, ahead of the
-  // fused ranking — see exactCodeSearch() and flagshipAnchorSearch() for why
-  // fuzzy search alone misses these.
+  // Exact code matches, flagship anchors, and session anchors go to the
+  // FRONT, ahead of the fused ranking — see exactCodeSearch(),
+  // flagshipAnchorSearch(), and sessionAnchorSearch() for why fuzzy search
+  // alone misses these.
   //
   // Load a wider pool than is needed, because de-duplication removes some.
   // Trimming to CONTEXT first would leave fewer than CONTEXT distinct sources.
   const ranked = [...new Set([
-    ...codeMatch, ...flagship,
+    ...codeMatch, ...flagship, ...sessionAnchor,
     ...fuse(semantic, keyword, rewrittenSemantic, rewrittenKeyword),
   ])].slice(0, POOL);
   const pool = await loadPassages(env, ranked);
@@ -962,7 +1066,10 @@ async function handleAsk(env, question, history) {
   // reversed from the previous order on 2026-09-01, see preferPrimary()'s
   // docstring for why tier can no longer decide what gets shown, only how
   // whatever was chosen gets listed.
-  const passages = preferPrimary(preferLatestRevision(relevant).slice(0, CONTEXT));
+  const passages = preferExactSession(
+    preferPrimary(preferLatestRevision(relevant).slice(0, CONTEXT)),
+    question,
+  );
 
   if (!passages.length) {
     return {
@@ -972,6 +1079,7 @@ async function handleAsk(env, question, history) {
       searched: {
         semantic: semantic.length, keyword: keyword.length,
         codeMatch: codeMatch.length, flagship: flagship.length,
+        sessionAnchor: sessionAnchor.length,
         rewritten: rewritten || null,
         rewrittenSemantic: rewrittenSemantic.length, rewrittenKeyword: rewrittenKeyword.length,
       },
@@ -996,6 +1104,7 @@ async function handleAsk(env, question, history) {
       keyword: keyword.length,
       codeMatch: codeMatch.length,
       flagship: flagship.length,
+      sessionAnchor: sessionAnchor.length,
       rewritten: rewritten || null,
       rewrittenSemantic: rewrittenSemantic.length,
       rewrittenKeyword: rewrittenKeyword.length,
