@@ -865,7 +865,34 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
   #gate .err { color: var(--error); font-size: 12.5px; margin-top: 8px; min-height: 16px; }
 
   /* ---------- chat ---------- */
-  #app { flex: 1; display: none; flex-direction: column; min-height: 0; }
+  #layout { flex: 1; display: none; min-height: 0; }
+  #sidebar {
+    width: 220px; flex: 0 0 auto; background: var(--surface); border-right: 1px solid var(--rule);
+    display: flex; flex-direction: column; padding: 12px; gap: 8px; overflow-y: auto;
+  }
+  #new-chat-btn {
+    width: 100%; padding: 8px 10px; font-size: 13px; font-weight: 600; color: var(--accent);
+    background: var(--accent-soft); border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+    text-align: left;
+  }
+  #new-chat-btn:hover { opacity: .85; }
+  #chat-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+  .chat-item {
+    display: flex; align-items: center; gap: 4px; padding: 7px 8px; border-radius: 6px;
+    cursor: pointer; font-size: 13px; color: var(--ink-soft);
+  }
+  .chat-item:hover { background: var(--ground); }
+  .chat-item.active { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+  .chat-item .title {
+    flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
+  .chat-item .del {
+    flex: 0 0 auto; color: var(--ink-faint); font-size: 14px; line-height: 1; padding: 2px 4px;
+    border-radius: 4px; visibility: hidden;
+  }
+  .chat-item:hover .del { visibility: visible; }
+  .chat-item .del:hover { color: var(--error); background: var(--ground); }
+  #app { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   #thread { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 16px; }
   .msg { max-width: 720px; }
   .msg.user { align-self: flex-end; }
@@ -900,13 +927,6 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
   .citation a.view-src:hover { text-decoration: underline; }
   .disclaimer { font-size: 11px; color: var(--ink-faint); margin-top: 8px; }
 
-  #thread-tools { display: flex; justify-content: center; padding: 4px 18px; }
-  #clear-btn {
-    width: auto; background: none; color: var(--ink-faint); font-size: 12px;
-    padding: 4px 10px; border: none; text-decoration: underline; cursor: pointer;
-  }
-  #clear-btn:hover { color: var(--ink-soft); }
-
   form#composer {
     display: flex; gap: 8px; padding: 14px 18px; background: var(--surface);
     border-top: 1px solid var(--rule);
@@ -936,52 +956,177 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
   </form>
 </div>
 
-<div id="app">
-  <div id="thread"></div>
-  <div id="thread-tools"><button type="button" id="clear-btn" title="Start a new conversation on this device">New conversation</button></div>
-  <form id="composer">
-    <textarea id="q" rows="1" placeholder="Ask about an ISA document, session or process…" required></textarea>
-    <button type="submit" class="send-btn" id="send-btn">Ask</button>
-  </form>
+<div id="layout">
+  <aside id="sidebar">
+    <button type="button" id="new-chat-btn">+ New chat</button>
+    <div id="chat-list"></div>
+  </aside>
+  <div id="app">
+    <div id="thread"></div>
+    <form id="composer">
+      <textarea id="q" rows="1" placeholder="Ask about an ISA document, session or process…" required></textarea>
+      <button type="submit" class="send-btn" id="send-btn">Ask</button>
+    </form>
+  </div>
 </div>
 
 <script>
 (function () {
   var STORAGE_KEY = "isa_passcode";
-  var THREAD_KEY = "isa_chat_thread";
-  var THREAD_LIMIT = 40; // stored turns kept per device; well past HISTORY_TURNS sent to the model
+  var CHATS_KEY = "isa_chats";           // { chats: [{id, title, turns, updatedAt}], activeId }
+  var LEGACY_THREAD_KEY = "isa_chat_thread"; // one-time migration from the single-thread version
+  var TURN_LIMIT = 40;   // stored turns kept per chat; well past HISTORY_TURNS sent to the model
+  var CHAT_LIMIT = 60;   // stored chats kept per device before the oldest (by updatedAt) drop
   var gate = document.getElementById("gate");
-  var app = document.getElementById("app");
+  var layout = document.getElementById("layout");
   var thread = document.getElementById("thread");
-  var history = [];   // [{question, answer}], sent back to the server each turn
+  var chatListEl = document.getElementById("chat-list");
+  var history = [];      // [{question, answer}] for the ACTIVE chat, sent back to the server each turn
+  var state = null;      // { chats: [...], activeId }
 
   function passcode() { return localStorage.getItem(STORAGE_KEY) || ""; }
 
-  // The conversation lives only in this browser's localStorage — nothing is
-  // persisted server-side, so a saved thread is tied to one device, not a
-  // login. Cleared automatically if it fails to parse (e.g. an older shape).
-  function loadThread() {
+  function newId() {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
+  function newChatObj() {
+    return { id: newId(), title: "New chat", turns: [], updatedAt: Date.now() };
+  }
+
+  // Multiple named chats live only in this browser's localStorage — nothing
+  // is persisted server-side, so the list is tied to one device, not a login.
+  // A pre-existing single-thread save (the version shipped before multiple
+  // chats existed) is folded in once as the first chat, then left alone.
+  function loadState() {
     try {
-      var raw = localStorage.getItem(THREAD_KEY);
-      return raw ? JSON.parse(raw) : [];
+      var raw = localStorage.getItem(CHATS_KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.chats)) return parsed;
+      }
     } catch (e) {
-      localStorage.removeItem(THREAD_KEY);
-      return [];
+      localStorage.removeItem(CHATS_KEY);
+    }
+
+    try {
+      var legacyRaw = localStorage.getItem(LEGACY_THREAD_KEY);
+      var legacyTurns = legacyRaw ? JSON.parse(legacyRaw) : null;
+      if (Array.isArray(legacyTurns) && legacyTurns.length) {
+        var migrated = { id: newId(), title: legacyTurns[0].question || "New chat", turns: legacyTurns, updatedAt: Date.now() };
+        localStorage.removeItem(LEGACY_THREAD_KEY);
+        return { chats: [migrated], activeId: migrated.id };
+      }
+    } catch (e) { /* ignore a legacy save that fails to parse */ }
+
+    return { chats: [], activeId: null };
+  }
+
+  function saveState() {
+    try {
+      var trimmed = state.chats
+        .slice()
+        .sort(function (a, b) { return b.updatedAt - a.updatedAt; })
+        .slice(0, CHAT_LIMIT)
+        .map(function (c) { return { id: c.id, title: c.title, turns: c.turns.slice(-TURN_LIMIT), updatedAt: c.updatedAt }; });
+      state.chats = trimmed;
+      localStorage.setItem(CHATS_KEY, JSON.stringify(state));
+    } catch (e) {
+      // Storage full or disabled (e.g. private browsing) — chat still works
+      // for this page load, it just won't survive a refresh.
     }
   }
 
-  function saveThread(turns) {
-    try {
-      localStorage.setItem(THREAD_KEY, JSON.stringify(turns.slice(-THREAD_LIMIT)));
-    } catch (e) {
-      // Storage full or disabled (e.g. private browsing) — the chat still
-      // works for this page load, it just won't survive a refresh.
+  function activeChat() {
+    var found = null;
+    state.chats.forEach(function (c) { if (c.id === state.activeId) found = c; });
+    return found;
+  }
+
+  function chatTitle(chat) {
+    var q = (chat.turns[0] && chat.turns[0].question) || chat.title || "New chat";
+    return q.length > 42 ? q.slice(0, 41) + "…" : q;
+  }
+
+  function renderSidebar() {
+    chatListEl.innerHTML = "";
+    state.chats
+      .slice()
+      .sort(function (a, b) { return b.updatedAt - a.updatedAt; })
+      .forEach(function (c) {
+        var item = el("div", "chat-item" + (c.id === state.activeId ? " active" : ""));
+        item.appendChild(el("span", "title", chatTitle(c)));
+        var del = el("span", "del", "\\u00D7");
+        del.title = "Delete this chat";
+        del.addEventListener("click", function (e) {
+          e.stopPropagation();
+          if (!confirm("Delete this chat? This can't be undone.")) return;
+          deleteChat(c.id);
+        });
+        item.appendChild(del);
+        item.addEventListener("click", function () { selectChat(c.id); });
+        chatListEl.appendChild(item);
+      });
+  }
+
+  function renderThread(chat) {
+    thread.innerHTML = "";
+    history = [];
+    chat.turns.forEach(function (turn) {
+      addUserMessage(turn.question);
+      var msg = el("div", "msg assistant");
+      thread.appendChild(msg);
+      fillAssistant(msg, turn.data || {});
+      history.push({ question: turn.question, answer: (turn.data && turn.data.answer) || "" });
+    });
+  }
+
+  function selectChat(id) {
+    state.activeId = id;
+    saveState();
+    renderSidebar();
+    renderThread(activeChat());
+    document.getElementById("q").focus();
+  }
+
+  function createChat() {
+    var chat = newChatObj();
+    state.chats.push(chat);
+    state.activeId = chat.id;
+    saveState();
+    renderSidebar();
+    renderThread(chat);
+    document.getElementById("q").focus();
+  }
+
+  function deleteChat(id) {
+    state.chats = state.chats.filter(function (c) { return c.id !== id; });
+    if (state.activeId === id) {
+      var remaining = state.chats.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
+      state.activeId = remaining.length ? remaining[0].id : null;
     }
+    if (!state.chats.length) {
+      var chat = newChatObj();
+      state.chats.push(chat);
+      state.activeId = chat.id;
+    }
+    saveState();
+    renderSidebar();
+    renderThread(activeChat());
   }
 
   function showApp() {
     gate.style.display = "none";
-    app.style.display = "flex";
+    layout.style.display = "flex";
+    state = loadState();
+    if (!state.chats.length || !activeChat()) {
+      var chat = newChatObj();
+      state.chats.push(chat);
+      state.activeId = chat.id;
+      saveState();
+    }
+    renderSidebar();
+    renderThread(activeChat());
     document.getElementById("q").focus();
   }
 
@@ -999,22 +1144,16 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
 
   function rejectPasscode(message) {
     localStorage.removeItem(STORAGE_KEY);
-    app.style.display = "none";
+    layout.style.display = "none";
     gate.style.display = "flex";
     document.getElementById("gate-err").textContent = message || "That code was not accepted.";
     document.getElementById("passcode").value = "";
     document.getElementById("passcode").focus();
   }
 
-  if (passcode()) showApp();
+  document.getElementById("new-chat-btn").addEventListener("click", createChat);
 
-  document.getElementById("clear-btn").addEventListener("click", function () {
-    if (!thread.children.length) return;
-    if (!confirm("Start a new conversation? This clears the chat saved on this device.")) return;
-    history = [];
-    localStorage.removeItem(THREAD_KEY);
-    thread.innerHTML = "";
-  });
+  if (passcode()) showApp();
 
   // ---- chat ----
   function el(tag, cls, text) {
@@ -1118,6 +1257,7 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
 
     addUserMessage(question);
     var pending = addPendingAssistant();
+    var chatId = state.activeId; // captured now — the user may switch chats before the reply lands
 
     fetch("/ask", {
       method: "POST",
@@ -1131,10 +1271,16 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
       .then(function (data) {
         if (data.error) { failAssistant(pending, data.error); return; }
         fillAssistant(pending, data);
-        history.push({ question: question, answer: data.answer || "" });
-        var saved = loadThread();
-        saved.push({ question: question, data: data });
-        saveThread(saved);
+        var chat = null;
+        state.chats.forEach(function (c) { if (c.id === chatId) chat = c; });
+        if (!chat) return; // that chat was deleted while the request was in flight
+        chat.turns.push({ question: question, data: data });
+        chat.updatedAt = Date.now();
+        saveState();
+        if (chatId === state.activeId) {
+          history.push({ question: question, answer: data.answer || "" });
+          renderSidebar(); // title/order can change on turn 1 — cheap to just redraw
+        }
       })
       .catch(function (err) {
         if (err.message !== "unauthorised") {
@@ -1154,19 +1300,6 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
     qBox.style.height = "auto";
     qBox.style.height = Math.min(qBox.scrollHeight, 120) + "px";
   });
-
-  // Replay whatever this device has saved, and prime "history" (sent to the
-  // model each turn) so a refresh doesn't lose the model's own context either.
-  (function restoreThread() {
-    var saved = loadThread();
-    saved.forEach(function (turn) {
-      addUserMessage(turn.question);
-      var msg = el("div", "msg assistant");
-      thread.appendChild(msg);
-      fillAssistant(msg, turn.data || {});
-      history.push({ question: turn.question, answer: (turn.data && turn.data.answer) || "" });
-    });
-  })();
 })();
 </script>
 </body>
