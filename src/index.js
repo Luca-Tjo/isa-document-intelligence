@@ -957,6 +957,37 @@ async function handleFeedback(env, body) {
   }
 }
 
+/**
+ * Read-only feedback export for the daily review routine.
+ *
+ * Gated by ADMIN_KEY, a SEPARATE secret from the colleague passcode — this
+ * is an operational endpoint for one automated reviewer, not something a
+ * colleague using the chat should ever need, and it should not share a
+ * credential with something that gets typed into a browser.
+ *
+ * `since` (an ISO timestamp) lets the caller ask for only what's new since
+ * its last run, so a daily job doesn't have to re-read the whole table
+ * every time. Without it, returns the most recent 200 rows.
+ */
+async function handleAdminFeedback(env, since) {
+  try {
+    const query = since
+      ? env.DB.prepare(
+          `SELECT id, question, answer, rating, comment, citations, created_at
+           FROM feedback WHERE created_at > ? ORDER BY created_at ASC LIMIT 500`,
+        ).bind(since)
+      : env.DB.prepare(
+          `SELECT id, question, answer, rating, comment, citations, created_at
+           FROM feedback ORDER BY created_at DESC LIMIT 200`,
+        );
+    const { results } = await query.all();
+    return { status: 200, feedback: results };
+  } catch (error) {
+    console.log("admin feedback query failed:", error.message);
+    return { status: 500, error: "Could not read feedback." };
+  }
+}
+
 // A handful of ambient, low-opacity deep-sea shapes (jellyfish, a fish,
 // bubbles, seaweed) — pure decoration, aria-hidden, pointer-events:none.
 // Shared between the gate and the chat pane rather than duplicated, since
@@ -1907,6 +1938,17 @@ export default {
         const result = await handleFeedback(env, body);
         if (result.status !== 200) return json({ error: result.error }, result.status);
         return json({ ok: true });
+      }
+
+      if (url.pathname === "/admin/feedback") {
+        const key = request.headers.get("X-Admin-Key");
+        if (!key || key !== env.ADMIN_KEY) {
+          return json({ error: "Invalid or missing admin key." }, 401);
+        }
+        const since = url.searchParams.get("since") || null;
+        const result = await handleAdminFeedback(env, since);
+        if (result.status !== 200) return json({ error: result.error }, result.status);
+        return json({ feedback: result.feedback });
       }
 
       if (url.pathname.startsWith("/doc/")) {
