@@ -315,7 +315,7 @@ async function loadPassages(env, ids) {
   if (!ids.length) return [];
   const placeholders = ids.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
-    `SELECT chunk_id, label, code, page, text, pubdate, language, tier
+    `SELECT chunk_id, label, code, page, text, pubdate, language, tier, doc
      FROM chunks WHERE chunk_id IN (${placeholders})`,
   ).bind(...ids).all();
 
@@ -492,6 +492,13 @@ function citationsFor(passages) {
       date: passage.pubdate,
       language: passage.language,
       excerpt: passage.text.slice(0, 320).trim() + "…",
+      // sha256 — the chat page turns this into a link to /doc/{sha}, which
+      // looks the actual file up in R2 directly. Not a guess at a URL: the
+      // real object key includes the file extension (.pdf, .docx…), which
+      // isn't stored anywhere in D1, so the doc route resolves it by listing
+      // R2 with this hash as the prefix rather than assuming .pdf for
+      // everything.
+      sha: passage.doc,
     });
   }
   return [...documents.values()].map((citation) => ({
@@ -532,7 +539,17 @@ const MODEL_CONFIG = {
 };
 const ANSWER_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
-async function answer(env, question, passages, topScore) {
+// Prior turns kept, so the model can resolve "what about their coordinates?"
+// after a question about Panama. Bounded to the last few exchanges — the
+// context window is shared with the retrieved passages, and a long-running
+// conversation would otherwise crowd them out. Retrieval itself still runs on
+// the LATEST question's text alone (see handleAsk) — a known v1 limit: a
+// pronoun-heavy follow-up can fetch worse passages than a question that
+// restates its subject, even though the model can still read the prior
+// answer for context once passages are in hand.
+const HISTORY_TURNS = 6;
+
+async function answer(env, question, passages, topScore, history) {
   const context = passages
     .map((p, i) => {
       const tag = p.tier === "secondary" ? "SECONDARY" : "PRIMARY";
@@ -551,8 +568,21 @@ async function answer(env, question, passages, topScore) {
       `say so plainly.`
     : SYSTEM_PROMPT;
 
+  // Validated defensively — `history` arrives straight from a client request
+  // body, not something this Worker generated itself.
+  const priorTurns = Array.isArray(history)
+    ? history
+        .filter((turn) => turn && typeof turn.question === "string" && typeof turn.answer === "string")
+        .slice(-HISTORY_TURNS)
+        .flatMap((turn) => [
+          { role: "user", content: turn.question },
+          { role: "assistant", content: turn.answer },
+        ])
+    : [];
+
   const messages = [
     { role: "system", content: systemPrompt },
+    ...priorTurns,
     { role: "user", content: `Passages:\n\n${context}\n\n---\n\nQuestion: ${question}` },
   ];
 
@@ -658,7 +688,7 @@ async function rerank(env, question, passages) {
 
 // ---------------------------------------------------------------- handlers
 
-async function handleAsk(env, question) {
+async function handleAsk(env, question, history) {
   const started = Date.now();
 
   const vector = await embed(env, question);
@@ -698,7 +728,7 @@ async function handleAsk(env, question) {
     };
   }
 
-  const text = await answer(env, question, passages, topScore);
+  const text = await answer(env, question, passages, topScore, history);
 
   return {
     question,
@@ -741,6 +771,407 @@ async function handleHealth(env) {
   return { healthy, checks };
 }
 
+// A speed bump, not real security — the underlying documents are already
+// public on isa.org.jm. The point is to stop a casually-found link from
+// running up real API costs, not to protect anything confidential. Checked
+// via a header (X-Passcode), not a query string, so it never lands in
+// browser history, server logs, or a Referer header the way a URL parameter
+// would — the chat page's own JS sends it that way even for the document
+// links, which is why those are fetch()+blob rather than plain <a href>.
+function hasValidPasscode(request, env) {
+  if (!env.PASSCODE) return true;   // gate simply doesn't apply if unset
+  return request.headers.get("X-Passcode") === env.PASSCODE;
+}
+
+/**
+ * Serve a source document straight out of R2 by its sha256.
+ *
+ * The real object key carries a file extension (.pdf, .docx…) that is not
+ * stored anywhere in D1 — chunks only ever needed the text, not the file
+ * format. Rather than add a column for it, or guess ".pdf" and fail on the
+ * rare exception, this lists R2 with the hash as a prefix and takes whatever
+ * key actually comes back — correct for every format already in the corpus
+ * without needing to enumerate them.
+ */
+async function handleDoc(env, sha256) {
+  if (!/^[0-9a-f]{64}$/i.test(sha256)) {
+    return { status: 400, error: "Not a valid document id." };
+  }
+  const prefix = `docs/${sha256.slice(0, 2)}/${sha256}`;
+  const listed = await env.DOCUMENTS.list({ prefix, limit: 1 });
+  const match = listed.objects[0];
+  if (!match) return { status: 404, error: "Document not found." };
+
+  const object = await env.DOCUMENTS.get(match.key);
+  if (!object) return { status: 404, error: "Document not found." };
+
+  return {
+    status: 200,
+    body: object.body,
+    contentType: object.httpMetadata?.contentType || "application/octet-stream",
+    filename: match.key.split("/").pop(),
+  };
+}
+
+// The chat page. Deliberately one file with no build step, matching the rest
+// of this project — the same reasoning that keeps everything else here
+// stdlib-heavy and dependency-free.
+const CHAT_PAGE_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ISA Document Intelligence</title>
+<style>
+  :root {
+    --ink: #16211f; --ink-soft: #4a5a57; --ink-faint: #8a9895;
+    --ground: #f4f6f5; --surface: #ffffff; --rule: #dde4e2;
+    --accent: #0e6b62; --accent-soft: #e3f0ee;
+    --primary-badge: #0e6b62; --secondary-badge: #9c6510;
+    --error: #9c3b34;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--ground); color: var(--ink);
+    font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  header {
+    padding: 14px 20px; background: var(--surface); border-bottom: 1px solid var(--rule);
+    display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 700; }
+  header p { font-size: 13px; color: var(--ink-soft); margin: 0; }
+
+  /* ---------- passcode gate ---------- */
+  #gate {
+    flex: 1; display: flex; align-items: center; justify-content: center; padding: 20px;
+  }
+  #gate form {
+    background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+    padding: 28px; max-width: 320px; width: 100%; text-align: center;
+  }
+  #gate h2 { margin: 0 0 6px; font-size: 16px; }
+  #gate p { color: var(--ink-soft); font-size: 13px; margin: 0 0 16px; }
+  #gate input {
+    width: 100%; padding: 10px 12px; font-size: 15px; border: 1px solid var(--rule);
+    border-radius: 6px; margin-bottom: 10px;
+  }
+  #gate button, .send-btn {
+    width: 100%; padding: 10px; font-size: 14px; font-weight: 600; color: #fff;
+    background: var(--accent); border: none; border-radius: 6px; cursor: pointer;
+  }
+  #gate button:hover, .send-btn:hover { opacity: .92; }
+  #gate .err { color: var(--error); font-size: 12.5px; margin-top: 8px; min-height: 16px; }
+
+  /* ---------- chat ---------- */
+  #app { flex: 1; display: none; flex-direction: column; min-height: 0; }
+  #thread { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 16px; }
+  .msg { max-width: 720px; }
+  .msg.user { align-self: flex-end; }
+  .msg.assistant { align-self: flex-start; width: 100%; }
+  .bubble {
+    padding: 10px 14px; border-radius: 10px; font-size: 14.5px; line-height: 1.55;
+    white-space: pre-wrap;
+  }
+  .msg.user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 3px; }
+  .msg.assistant .bubble {
+    background: var(--surface); border: 1px solid var(--rule); border-bottom-left-radius: 3px;
+  }
+  .msg.assistant .bubble.pending { color: var(--ink-faint); font-style: italic; }
+  .msg.assistant .bubble.error { border-color: var(--error); color: var(--error); }
+
+  .citations { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .citation {
+    background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+    padding: 8px 12px; font-size: 12.5px;
+  }
+  .citation .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .citation .doc-title { font-weight: 600; color: var(--ink); }
+  .badge {
+    font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    padding: 2px 6px; border-radius: 3px; color: #fff;
+  }
+  .badge.primary { background: var(--primary-badge); }
+  .badge.secondary { background: var(--secondary-badge); }
+  .citation .meta { color: var(--ink-faint); margin-top: 2px; }
+  .citation .excerpt { color: var(--ink-soft); margin-top: 4px; font-style: italic; }
+  .citation a.view-src { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .citation a.view-src:hover { text-decoration: underline; }
+  .disclaimer { font-size: 11px; color: var(--ink-faint); margin-top: 8px; }
+
+  #thread-tools { display: flex; justify-content: center; padding: 4px 18px; }
+  #clear-btn {
+    width: auto; background: none; color: var(--ink-faint); font-size: 12px;
+    padding: 4px 10px; border: none; text-decoration: underline; cursor: pointer;
+  }
+  #clear-btn:hover { color: var(--ink-soft); }
+
+  form#composer {
+    display: flex; gap: 8px; padding: 14px 18px; background: var(--surface);
+    border-top: 1px solid var(--rule);
+  }
+  #q {
+    flex: 1; resize: none; font: inherit; font-size: 14.5px; padding: 10px 12px;
+    border: 1px solid var(--rule); border-radius: 8px; max-height: 120px;
+  }
+  #composer .send-btn { width: auto; padding: 0 22px; }
+  #composer .send-btn:disabled { opacity: .5; cursor: default; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ISA Document Intelligence</h1>
+  <p>Answers drawn from ISA's session documents, with citations you can check.</p>
+</header>
+
+<div id="gate">
+  <form id="gate-form">
+    <h2>Enter access code</h2>
+    <p>This tool is for ISA colleagues. Ask if you don't have the code.</p>
+    <input type="password" id="passcode" autocomplete="off" placeholder="Access code" required>
+    <button type="submit">Continue</button>
+    <div class="err" id="gate-err"></div>
+  </form>
+</div>
+
+<div id="app">
+  <div id="thread"></div>
+  <div id="thread-tools"><button type="button" id="clear-btn" title="Start a new conversation on this device">New conversation</button></div>
+  <form id="composer">
+    <textarea id="q" rows="1" placeholder="Ask about an ISA document, session or process…" required></textarea>
+    <button type="submit" class="send-btn" id="send-btn">Ask</button>
+  </form>
+</div>
+
+<script>
+(function () {
+  var STORAGE_KEY = "isa_passcode";
+  var THREAD_KEY = "isa_chat_thread";
+  var THREAD_LIMIT = 40; // stored turns kept per device; well past HISTORY_TURNS sent to the model
+  var gate = document.getElementById("gate");
+  var app = document.getElementById("app");
+  var thread = document.getElementById("thread");
+  var history = [];   // [{question, answer}], sent back to the server each turn
+
+  function passcode() { return localStorage.getItem(STORAGE_KEY) || ""; }
+
+  // The conversation lives only in this browser's localStorage — nothing is
+  // persisted server-side, so a saved thread is tied to one device, not a
+  // login. Cleared automatically if it fails to parse (e.g. an older shape).
+  function loadThread() {
+    try {
+      var raw = localStorage.getItem(THREAD_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      localStorage.removeItem(THREAD_KEY);
+      return [];
+    }
+  }
+
+  function saveThread(turns) {
+    try {
+      localStorage.setItem(THREAD_KEY, JSON.stringify(turns.slice(-THREAD_LIMIT)));
+    } catch (e) {
+      // Storage full or disabled (e.g. private browsing) — the chat still
+      // works for this page load, it just won't survive a refresh.
+    }
+  }
+
+  function showApp() {
+    gate.style.display = "none";
+    app.style.display = "flex";
+    document.getElementById("q").focus();
+  }
+
+  // ---- gate ----
+  document.getElementById("gate-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var code = document.getElementById("passcode").value.trim();
+    if (!code) return;
+    localStorage.setItem(STORAGE_KEY, code);
+    // Verified on the first real question, not here — a wrong code just
+    // means that first question comes back 401 and the gate reopens with a
+    // message, rather than doing a whole extra round trip just to check.
+    showApp();
+  });
+
+  function rejectPasscode(message) {
+    localStorage.removeItem(STORAGE_KEY);
+    app.style.display = "none";
+    gate.style.display = "flex";
+    document.getElementById("gate-err").textContent = message || "That code was not accepted.";
+    document.getElementById("passcode").value = "";
+    document.getElementById("passcode").focus();
+  }
+
+  if (passcode()) showApp();
+
+  document.getElementById("clear-btn").addEventListener("click", function () {
+    if (!thread.children.length) return;
+    if (!confirm("Start a new conversation? This clears the chat saved on this device.")) return;
+    history = [];
+    localStorage.removeItem(THREAD_KEY);
+    thread.innerHTML = "";
+  });
+
+  // ---- chat ----
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function renderCitation(c) {
+    var wrap = el("div", "citation");
+    var head = el("div", "head");
+    head.appendChild(el("span", "doc-title", c.document || c.code || "Untitled document"));
+    if (c.tier) head.appendChild(el("span", "badge " + c.tier, c.tier));
+    wrap.appendChild(head);
+
+    var metaBits = [];
+    if (c.code) metaBits.push(c.code);
+    if (c.pages && c.pages.length) metaBits.push("page" + (c.pages.length > 1 ? "s " : " ") + c.pages.join(", "));
+    if (c.date) metaBits.push(c.date);
+    if (c.language) metaBits.push(c.language.toUpperCase());
+    if (metaBits.length) wrap.appendChild(el("div", "meta", metaBits.join(" · ")));
+
+    if (c.excerpt) wrap.appendChild(el("div", "excerpt", "\\u201C" + c.excerpt + "\\u201D"));
+
+    if (c.sha) {
+      var link = el("a", "view-src", "View source document \\u2192");
+      link.href = "#";
+      link.addEventListener("click", function (e) {
+        e.preventDefault();
+        openDocument(c.sha);
+      });
+      wrap.appendChild(link);
+    }
+    return wrap;
+  }
+
+  // A plain <a href="/doc/..."> would need the passcode in the URL for the
+  // server to allow it — this fetches with the header instead and opens the
+  // result as a blob, so the code never appears in a link, browser history,
+  // or a Referer header.
+  function openDocument(sha) {
+    fetch("/doc/" + sha, { headers: { "X-Passcode": passcode() } })
+      .then(function (r) {
+        if (r.status === 401) { rejectPasscode(); throw new Error("unauthorised"); }
+        if (!r.ok) throw new Error("Could not open the document (" + r.status + ").");
+        return r.blob();
+      })
+      .then(function (blob) {
+        window.open(URL.createObjectURL(blob), "_blank");
+      })
+      .catch(function (err) {
+        if (err.message !== "unauthorised") alert(err.message);
+      });
+  }
+
+  function addUserMessage(text) {
+    var msg = el("div", "msg user");
+    msg.appendChild(el("div", "bubble", text));
+    thread.appendChild(msg);
+    thread.scrollTop = thread.scrollHeight;
+  }
+
+  function addPendingAssistant() {
+    var msg = el("div", "msg assistant");
+    msg.appendChild(el("div", "bubble pending", "Thinking…"));
+    thread.appendChild(msg);
+    thread.scrollTop = thread.scrollHeight;
+    return msg;
+  }
+
+  function fillAssistant(msgEl, data) {
+    msgEl.innerHTML = "";
+    var bubble = el("div", "bubble", data.answer || "No answer was produced.");
+    msgEl.appendChild(bubble);
+    if (data.citations && data.citations.length) {
+      var box = el("div", "citations");
+      data.citations.forEach(function (c) { box.appendChild(renderCitation(c)); });
+      msgEl.appendChild(box);
+    }
+    if (data.disclaimer) msgEl.appendChild(el("div", "disclaimer", data.disclaimer));
+    thread.scrollTop = thread.scrollHeight;
+  }
+
+  function failAssistant(msgEl, message) {
+    msgEl.innerHTML = "";
+    msgEl.appendChild(el("div", "bubble error", message));
+  }
+
+  var composer = document.getElementById("composer");
+  var qBox = document.getElementById("q");
+  var sendBtn = document.getElementById("send-btn");
+
+  composer.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var question = qBox.value.trim();
+    if (!question) return;
+    qBox.value = "";
+    qBox.style.height = "auto";
+    sendBtn.disabled = true;
+
+    addUserMessage(question);
+    var pending = addPendingAssistant();
+
+    fetch("/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Passcode": passcode() },
+      body: JSON.stringify({ question: question, history: history.slice(-6) }),
+    })
+      .then(function (r) {
+        if (r.status === 401) { rejectPasscode(); throw new Error("unauthorised"); }
+        return r.json();
+      })
+      .then(function (data) {
+        if (data.error) { failAssistant(pending, data.error); return; }
+        fillAssistant(pending, data);
+        history.push({ question: question, answer: data.answer || "" });
+        var saved = loadThread();
+        saved.push({ question: question, data: data });
+        saveThread(saved);
+      })
+      .catch(function (err) {
+        if (err.message !== "unauthorised") {
+          failAssistant(pending, "Something went wrong reaching the server. Please try again.");
+        }
+      })
+      .finally(function () { sendBtn.disabled = false; qBox.focus(); });
+  });
+
+  qBox.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      composer.dispatchEvent(new Event("submit", { cancelable: true }));
+    }
+  });
+  qBox.addEventListener("input", function () {
+    qBox.style.height = "auto";
+    qBox.style.height = Math.min(qBox.scrollHeight, 120) + "px";
+  });
+
+  // Replay whatever this device has saved, and prime "history" (sent to the
+  // model each turn) so a refresh doesn't lose the model's own context either.
+  (function restoreThread() {
+    var saved = loadThread();
+    saved.forEach(function (turn) {
+      addUserMessage(turn.question);
+      var msg = el("div", "msg assistant");
+      thread.appendChild(msg);
+      fillAssistant(msg, turn.data || {});
+      history.push({ question: turn.question, answer: (turn.data && turn.data.answer) || "" });
+    });
+  })();
+})();
+</script>
+</body>
+</html>`;
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -761,21 +1192,51 @@ export default {
         return json(result, result.healthy ? 200 : 503);
       }
 
+      if (url.pathname === "/") {
+        return new Response(CHAT_PAGE_HTML, {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+
       if (url.pathname === "/ask") {
+        if (!hasValidPasscode(request, env)) {
+          return json({ error: "Invalid or missing passcode." }, 401);
+        }
         let question = url.searchParams.get("q");
+        let history;
         if (request.method === "POST") {
           const body = await request.json().catch(() => ({}));
           question = body.question || body.q || question;
+          history = body.history;
         }
         if (!question || question.trim().length < 3) {
           return json({ error: "Provide a question, e.g. /ask?q=your question" }, 400);
         }
-        return json(await handleAsk(env, question.trim()));
+        return json(await handleAsk(env, question.trim(), history));
+      }
+
+      if (url.pathname.startsWith("/doc/")) {
+        if (!hasValidPasscode(request, env)) {
+          return json({ error: "Invalid or missing passcode." }, 401);
+        }
+        const sha256 = url.pathname.slice("/doc/".length);
+        const result = await handleDoc(env, sha256);
+        if (result.status !== 200) return json({ error: result.error }, result.status);
+        return new Response(result.body, {
+          headers: {
+            "content-type": result.contentType,
+            // inline, not attachment: a colleague clicking a citation should
+            // see the PDF open, not be prompted to save a file they may not
+            // recognise the name of.
+            "content-disposition": `inline; filename="${result.filename}"`,
+            ...CORS,
+          },
+        });
       }
 
       return json({
         service: "ISA Document Intelligence",
-        endpoints: ["/health", "/ask?q=your+question"],
+        endpoints: ["/", "/health", "/ask?q=your+question", "/doc/{sha256}"],
         scope: "ISA session documents, and other material verified present on isa.org.jm",
       });
     } catch (error) {
