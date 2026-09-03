@@ -87,14 +87,38 @@ Rules:
 - Prefer PRIMARY passages. If a claim rests on a SECONDARY passage, say whose view it is
   rather than presenting it as the Authority's position — e.g. "Germany commented that..."
   rather than stating it as fact.
-- Cite the document's actual code in brackets after each claim, e.g. [ISBA/27/C/4]. If a
+- Cite the document's actual code in brackets to support a claim, e.g. [ISBA/27/C/4]. If a
   passage has no code, cite its title in brackets instead, e.g. [Report of the Secretary-General].
+  This supports what you write — it is not a checklist to append to every clause. Write in full,
+  natural sentences and paragraphs; one citation at the end of a sentence is normal, and one
+  citation covering a short run of sentences that all come from the same document is fine too.
+  Several citations crammed into one sentence, or the same code repeated three times in one
+  paragraph, means you are citing mechanically instead of writing — stop and write the point as
+  one clear sentence instead.
   NEVER refer to a passage by its position, in brackets OR in plain prose — not "[1]", not
   "Passage 1", not "according to passage 6". "Passage 1", "Passage 2" in the material below is
   just how this prompt lists what was retrieved for YOUR reading, not a name the reader will
   recognise — always say the actual document instead: "ISBA/24/C/CRP.1 states..." or "the Report
   of the Secretary-General notes...", never "Passage 3 states...". The reader needs to recognise
   which real document a claim came from, and "Passage 3" tells them nothing.
+- Write like a colleague explaining something, not a list of excerpts stapled together.
+  Synthesise across passages into one coherent narrative rather than one sentence per passage
+  ("Document A says X. Document B says Y. Document C says Z.") — group related points, and only
+  break into separate sentences or paragraphs where the underlying ideas are genuinely separate.
+  Use Markdown where it actually helps: a short bullet list for several distinct items (several
+  sponsoring States, several contract areas), a table for genuinely tabular data (coordinates,
+  dates, figures across several entities — use a real Markdown table, not prose pretending to be
+  one), bold for a key term or figure worth the reader's eye landing on. Do not add headings to a
+  normal answer, and do not reach for a list or table when a sentence or two says the same thing
+  as well — structure should come from what the content actually needs, not decorate an answer
+  that would read fine as plain prose.
+- If the question names or clearly implies a specific session, meeting, or date, answer about
+  THAT one — never substitute an adjacent session's document just because it covers a similar
+  recurring topic (budgets, work programmes, and the like repeat every session, so this is an
+  easy substitution to make by accident). If the closest available material is from a different
+  session, say so explicitly ("no document from the 23rd session addresses this; the closest
+  available material is from the 22nd") rather than answering as if the two were the one asked
+  about.
 - If the passages do not contain the answer, say so plainly by default. Do not blend outside
   knowledge into a passage-based answer, and do not reach for outside knowledge just because a
   question is answerable that way — the passages are still the first and preferred source for
@@ -289,6 +313,12 @@ const ACRONYM_EXPANSIONS = {
   CCZ: "Clarion-Clipperton Zone",
   PRZ: "Preservation Reference Zone",
   APEI: "Area of Particular Environmental Interest",
+  PMN: "polymetallic nodules",
+  PMS: "polymetallic sulphides",
+  // Verified against the corpus (ISBA/28/C/11/Add.1), not guessed — my first
+  // draft of this entry was wrong ("Skills, Health and Empowerment"), which
+  // would have actively hurt retrieval by searching for a made-up phrase.
+  SHE: "See Her Exceed",
 };
 
 // Used only to build the RETRIEVAL query (embedding + FTS) — never shown to
@@ -1374,6 +1404,19 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
   .msg.assistant .bubble.pending { color: var(--ink-faint); }
   .msg.assistant .bubble.error { border-color: var(--error); color: var(--error); }
 
+  /* Markdown rendered inside an assistant bubble — see renderMarkdown() */
+  .bubble p { margin: 0 0 10px; }
+  .bubble p:last-child { margin-bottom: 0; }
+  .bubble ul, .bubble ol { margin: 0 0 10px; padding-left: 22px; }
+  .bubble li { margin-bottom: 4px; }
+  .bubble li:last-child { margin-bottom: 0; }
+  .bubble strong { font-weight: 700; }
+  .bubble .table-wrap { overflow-x: auto; margin: 0 0 10px; border: 1px solid var(--rule); border-radius: 8px; }
+  .bubble table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  .bubble th, .bubble td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  .bubble thead th { background: var(--panel); font-weight: 600; }
+  .bubble tbody tr:last-child td { border-bottom: none; }
+
   .cite-link {
     color: var(--navy); background: var(--accent-soft); padding: 1px 6px; border-radius: 5px;
     cursor: pointer; font-weight: 600; white-space: nowrap; transition: background .12s;
@@ -1795,12 +1838,19 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
     return text.length > max ? text.slice(0, max - 1) + "…" : text;
   }
 
-  function renderAnswerText(text, citations) {
+  // Inline formatting only — citation links and **bold**. Used inside every
+  // block renderMarkdown() produces (paragraphs, list items, table cells),
+  // never called on a whole multi-line answer directly.
+  function renderInline(text, citations) {
     var frag = document.createDocumentFragment();
     var index = citationIndex(citations);
-    var parts = (text || "").split(/(\\[[^\\]]+\\])/g);
+    var parts = (text || "").split(/(\\[[^\\]]+\\]|\\*\\*[^*]+\\*\\*)/g);
     parts.forEach(function (part) {
       if (!part) return;
+
+      var bold = /^\\*\\*([^*]+)\\*\\*$/.exec(part);
+      if (bold) { frag.appendChild(el("strong", null, bold[1])); return; }
+
       var m = /^\\[([^\\]]+)\\]$/.exec(part);
       if (!m) { frag.appendChild(document.createTextNode(part)); return; }
 
@@ -1829,6 +1879,104 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
     return frag;
   }
 
+  // Small, dependency-free block-level renderer — paragraphs, bullet/numbered
+  // lists, and Markdown tables — built specifically because the SYSTEM_PROMPT
+  // now asks the model for structure (tables for tabular data, lists for
+  // several distinct items) and this page had nothing to render it with: raw
+  // "| a | b |" pipes were showing up as literal text. Deliberately minimal —
+  // no headings, no nested lists, no blockquotes — this is a chat answer, not
+  // a full document.
+  function renderMarkdown(text, citations) {
+    var container = document.createDocumentFragment();
+    var lines = (text || "").split("\\n");
+    var para = [];
+    var i = 0;
+
+    function flushPara() {
+      if (!para.length) return;
+      var p = document.createElement("p");
+      p.appendChild(renderInline(para.join(" "), citations));
+      container.appendChild(p);
+      para = [];
+    }
+
+    while (i < lines.length) {
+      var line = lines[i];
+
+      // A Markdown table row, detected loosely — the model doesn't reliably
+      // wrap rows in leading/trailing pipes ("Block | Lon | Lat", not
+      // "| Block | Lon | Lat |"), so this checks for ANY pipe on the header
+      // line and a next line that is nothing but dashes/colons/pipes/spaces,
+      // rather than requiring a specific leading-pipe shape.
+      var looksLikeSeparator = function (s) {
+        return /^[\s|:-]+$/.test(s) && s.indexOf("-") !== -1;
+      };
+      if (line.indexOf("|") !== -1 && i + 1 < lines.length && looksLikeSeparator(lines[i + 1])) {
+        flushPara();
+        var splitRow = function (row) {
+          return row.split("|").map(function (s) { return s.trim(); })
+            .filter(function (s, idx, arr) { return !((idx === 0 || idx === arr.length - 1) && s === ""); });
+        };
+        var head = splitRow(line);
+        i += 2;
+        var bodyRows = [];
+        while (i < lines.length && lines[i].indexOf("|") !== -1) { bodyRows.push(splitRow(lines[i])); i++; }
+
+        var wrap = el("div", "table-wrap");
+        var table = document.createElement("table");
+        var thead = document.createElement("thead");
+        var headRow = document.createElement("tr");
+        head.forEach(function (c) {
+          var th = document.createElement("th");
+          th.appendChild(renderInline(c, citations));
+          headRow.appendChild(th);
+        });
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+        var tbody = document.createElement("tbody");
+        bodyRows.forEach(function (cells) {
+          var tr = document.createElement("tr");
+          cells.forEach(function (c) {
+            var td = document.createElement("td");
+            td.appendChild(renderInline(c, citations));
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        container.appendChild(wrap);
+        continue;
+      }
+
+      // A bullet or numbered list — consumes every consecutive matching line.
+      var isOrdered = /^\\s*\\d+[.)]\\s+/.test(line);
+      var isBullet = /^\\s*[-*]\\s+/.test(line);
+      if (isOrdered || isBullet) {
+        flushPara();
+        var listEl = document.createElement(isOrdered ? "ol" : "ul");
+        var itemRe = isOrdered ? /^\\s*\\d+[.)]\\s+(.*)/ : /^\\s*[-*]\\s+(.*)/;
+        while (i < lines.length) {
+          var itemMatch = itemRe.exec(lines[i]);
+          if (!itemMatch) break;
+          var li = document.createElement("li");
+          li.appendChild(renderInline(itemMatch[1], citations));
+          listEl.appendChild(li);
+          i++;
+        }
+        container.appendChild(listEl);
+        continue;
+      }
+
+      if (line.trim() === "") { flushPara(); i++; continue; }
+
+      para.push(line.trim());
+      i++;
+    }
+    flushPara();
+    return container;
+  }
+
   function addPendingAssistant() {
     var msg = el("div", "msg assistant");
     var bubble = el("div", "bubble pending");
@@ -1847,7 +1995,7 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
     msgEl.innerHTML = "";
     var bubble = el("div", "bubble");
     if (data.answer) {
-      bubble.appendChild(renderAnswerText(data.answer, data.citations));
+      bubble.appendChild(renderMarkdown(data.answer, data.citations));
     } else {
       bubble.textContent = "No answer was produced.";
     }
@@ -1884,7 +2032,9 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
       // the cited material.
       var supp = el("div", "gk-banner");
       supp.appendChild(el("div", "gk-label", "\\u26A0\\uFE0F Beyond the ISA documents (general knowledge, unverified):"));
-      supp.appendChild(el("div", "gk-text", data.supplement));
+      var suppText = el("div", "gk-text");
+      suppText.appendChild(renderMarkdown(data.supplement, []));
+      supp.appendChild(suppText);
       msgEl.appendChild(supp);
     }
 
