@@ -1,6 +1,6 @@
 ﻿# ISA Document Intelligence Platform â€” project state
 
-Last updated 2026-08-31. Read this first when picking the project up.
+Last updated 2026-09-03. Read this first when picking the project up.
 
 Companion to `README.md` (what the tool is) â€” this file records **where the work
 got to, what was decided and why, and what is still wrong**.
@@ -24,9 +24,14 @@ got to, what was decided and why, and what is still wrong**.
 | 5 · Text extraction, AI titles, embedding | Done |
 | 6 · RAG query Worker | **Done — live and answering** |
 | **7 · Cron job and backfill** | **Not started — next** |
-| **8–9 · Document browser and chatbot UI** | **Not started** (only the local review page exists) |
+| 8 · Chatbot UI | **Done — live**, multi-turn, passcode-gated, citations link to source PDFs |
+| **9 · Document browser** | **Not started** (only the local review page exists) |
 
-**Live:** `https://isa-documents.ltjossem.workers.dev/ask?q=your+question`
+**Live (chat UI):** `https://isa-documents.ltjossem.workers.dev/` — shared passcode gate,
+conversation history kept client-side (localStorage, per device — not an account),
+citations link through `/doc/{sha256}` to open the source PDF.
+
+**Live (raw API, still works):** `https://isa-documents.ltjossem.workers.dev/ask?q=your+question`
 Hybrid retrieval — Vectorize semantic plus D1 FTS5 keyword, merged by Reciprocal
 Rank Fusion — over 90,046 passages of ISA session documents, citing document
 code, page number and a verbatim excerpt.
@@ -1500,69 +1505,53 @@ R2 bucket `isa-documents`, D1 `isa-documents`, Vectorize `isa-documents`
 
 ## Next step
 
-**Immediate, before anything else:**
-1. Report the 2026-08-24 audit results back to Luca in plain terms (see the
-   section above) — this had not yet been said to him when context ran out.
-2. ~~Ask approval for the ~$0.002 to classify the 6 remaining unclassified
-   documents.~~ **Done — approved, then not spent.** Checking first showed
-   the run makes no API call at all for a document with no text, so it
-   would have bought nothing. See the section on it above: the underlying
-   cause is a pdfplumber silent-failure class, and no chatbot content is
-   actually missing.
-3. Commit this phase's work to git: `scripts/audit_chatbot_corpus.py`,
-   the `tier_chatbot_sources.py` LIMIT 1 fix, `scripts/download_missing_session_docs.py`,
-   `scripts/force_upload_missing.py`, and the database/D1 state changes they
-   produced. Follow this project's commit style — explain *why*, not just
-   *what* (see any commit in the history for the pattern).
+**Status as of 2026-09-03:** the chat UI (step 8) is built, deployed and
+verified live at `https://isa-documents.ltjossem.workers.dev/` — passcode-gated,
+multi-turn, citations link through `/doc/{sha256}` to the source PDF,
+conversation history persisted client-side per device. See commit `19cb5b8`
+and the git log for what changed. The production answering model is
+`@cf/meta/llama-3.3-70b-instruct-fp8-fast` — flawless across 60 questions in
+3 independent eval rounds since the switch. `@cf/openai/gpt-oss-120b` was
+evaluated as a possible upgrade (config keyed in `MODEL_CONFIG`, not the
+default) and, after fixing an empty-response bug and a mid-sentence-truncation
+bug (both root-caused to its reasoning tokens sharing the answer token
+budget), has one clean 20/20 eval run — not yet trusted as production, needs
+a longer track record. `DeepSeek-V4-Pro` was tested twice and dropped:
+55–65% failure rate on both independent 20-question rounds.
 
-**Done later on 2026-08-31, all approved by Luca first:** OCR of 180 pages
-(zero failures), the document-level scanned rule applied to 16 blobs, 741
-passages embedded, and D1 re-verified exact at 116,613. The
-ISBA/24/LTC/WP.1 eligibility change was NOT applied — the document was
-already in the corpus; see the correction section above.
+The tier column (`primary`/`secondary`) IS live and in production use —
+confirmed via a live `/ask` response carrying `"tier": "primary"` on
+2026-09-03. Treat the "awaiting go-ahead, not yet deployed" note below about
+it as stale.
 
-**Next, and it costs, so it needs Luca's approval:**
-- **Re-extract Arabic PDFs with pypdfium2.** pdfplumber stores Arabic
-  character-reversed; roughly 8,000 live passages are affected. The fallback
-  reader already added reads it correctly. Needs re-chunk, re-embed, re-push.
+**Still outstanding (older backlog, not touched this session — verify status
+before acting on any of these, this file was significantly behind):**
+
+- **Re-extract Arabic PDFs with pypdfium2** — pdfplumber stores Arabic
+  character-reversed; roughly 8,000 live passages affected. Costs money
+  (re-chunk, re-embed, re-push), needs Luca's approval.
 - **Fix `HEADER_CHARS` for Word files** in `extract_text.py` — a `.docx` has
-  no pages, so "the first 400 characters of page 1" is running text, not a
-  cover page, and a citation in the opening paragraph wins the code.
+  no pages, so a citation in the opening paragraph can win the code.
+- **D1's stale `folder` column** in citations — may still show pre-restructure
+  paths instead of the `folder_proposal` tree; not re-checked this session.
+- **Non-English duplicates not filtered at query time** — the Worker retrieves
+  across all six languages, so the same passage can occupy several context
+  slots.
+- **Document browser (step 9)** — nothing built yet; `scripts/generate_review.py`
+  is the prototype to copy. Needs `classified` (24,458 rows) uploaded to D1
+  as a document registry first — it currently exists only in local SQLite.
+- **Step 7, the cron job** — least urgent; the corpus is complete to the CSV
+  cutoff and the backfill window just grows by a day each day. Self-contained,
+  no dependency on anything else.
+- **A rate limit** was flagged as needed "before it goes public" in an earlier
+  plan, but Luca explicitly chose passcode-only, no rate limit, when
+  specifying the chat page (2026-09-03) — treat that as the current decision,
+  not an open item, unless real usage shows it needs revisiting.
 
-**Then, awaiting Luca's go-ahead (already built, not yet actioned):**
-- Fix D1's stale `folder` column in citations — currently shows the OLD
-  pre-restructure paths (`Unsorted`, `Sessions/Session-N/Council`) instead
-  of the `folder_proposal` tree.
-- Add the `tier` column to D1 (`scripts/add_tier_to_d1.py`, written, not run)
-  and deploy the primary/secondary ranking logic already written into
-  `src/index.js` (not yet deployed to the live Worker).
-
-**Steps 8–9 — the document browser and chat UI.** Nothing exists yet; colleagues
-currently query a raw JSON endpoint. `scripts/generate_review.py` (468 lines,
-two-pane tree, collapses language versions into one row per document) is the
-prototype to copy.
-
-**The first job is not the interface — it is getting the catalogue into D1.**
-D1 currently holds only `chunks` and the FTS index. The 24,458 rows of
-`classified` (titles, folders, codes, languages, labels) exist *only* in the
-local SQLite file, so the browser has nothing to list. This is a prerequisite
-whatever the interface looks like, and it is not wasted by the folder tidying
-still outstanding: folder is a column, so re-tidying is an UPDATE, per the
-storage decision above.
-
-Then, in order:
-
-1. Upload `classified` to D1 as a document registry
-2. Browser API endpoints: folder tree, document listing, search, download via R2
-3. The two-pane browser UI on Cloudflare Pages
-4. The chat UI over the existing `/ask` endpoint
-5. A rate limit before it goes public — queries cost money and the endpoint is open
-
-Still outstanding on the chatbot itself: **non-English duplicates are not yet
-filtered at query time** (known problem 5). The Worker retrieves across all six
-languages, so the same passage can occupy several of the eight context slots.
-
-**Step 7 — the cron job** is the least urgent thing on the list. The corpus is
-verified complete to the CSV cutoff; the backfill window simply grows by a day
-each day. It is self-contained and has no dependency on anything else, so it is a
-good candidate to run while a review is in progress.
+Two ideas floated by Luca but explicitly parked, not started:
+- A per-viewer effort toggle akin to Claude's, once there's a UI to put it in
+  (there now is — worth revisiting).
+- A lightweight per-device display name (no password) purely as a label —
+  discussed 2026-09-03; concluded not needed on top of the localStorage-based
+  persistence already shipped, since that already keeps each device's
+  conversation separate without any real auth to build.
