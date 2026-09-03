@@ -89,9 +89,12 @@ Rules:
   rather than stating it as fact.
 - Cite the document's actual code in brackets after each claim, e.g. [ISBA/27/C/4]. If a
   passage has no code, cite its title in brackets instead, e.g. [Report of the Secretary-General].
-  NEVER cite a passage by its position (do not write "[1]", "[2]", etc.) — "Passage 1", "Passage
-  2" in the material below is just how this prompt lists what was retrieved, not something to
-  quote back. The reader needs to recognise which real document a claim came from.
+  NEVER refer to a passage by its position, in brackets OR in plain prose — not "[1]", not
+  "Passage 1", not "according to passage 6". "Passage 1", "Passage 2" in the material below is
+  just how this prompt lists what was retrieved for YOUR reading, not a name the reader will
+  recognise — always say the actual document instead: "ISBA/24/C/CRP.1 states..." or "the Report
+  of the Secretary-General notes...", never "Passage 3 states...". The reader needs to recognise
+  which real document a claim came from, and "Passage 3" tells them nothing.
 - If the passages do not contain the answer, say so plainly by default. Do not blend outside
   knowledge into a passage-based answer, and do not reach for outside knowledge just because a
   question is answerable that way — the passages are still the first and preferred source for
@@ -638,16 +641,17 @@ const ANSWER_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const HISTORY_TURNS = 6;
 
 async function answer(env, question, passages, topScore, history) {
-  // Deliberately NOT "[1] [PRIMARY] ..." — a leading bracketed number right
-  // where a citation is meant to go was traced to the model citing passage
-  // POSITION ("[1]", "[2]") instead of the actual document code on some
-  // answers, since "cite in brackets" and "passage [1]" look like the same
-  // pattern to it. Nothing here is bracketed now except the tag, which reads
-  // unambiguously as a label, not a citation.
+  // No ordinal here at all, deliberately — two failure modes traced back to
+  // giving each passage a number. First "[1] [PRIMARY] ..." got cited back
+  // as "[1]" instead of the real code. Reworded to "Passage 1 — ...", and
+  // the model just moved the same habit into prose instead ("According to
+  // Passage 6..."), which a prompt rule telling it not to do that did NOT
+  // reliably stop. The passage's own code/title is the only label it's
+  // given now — nothing number-shaped left to reach for instead of it.
   const context = passages
-    .map((p, i) => {
+    .map((p) => {
       const tag = p.tier === "secondary" ? "SECONDARY" : "PRIMARY";
-      return `Passage ${i + 1} — ${tag} — ${p.code || p.label} — page ${p.page}\n${p.text}`;
+      return `${tag} — ${p.code || p.label} — page ${p.page}\n${p.text}`;
     })
     .join("\n\n---\n\n");
 
@@ -985,6 +989,46 @@ async function handleAdminFeedback(env, since) {
   } catch (error) {
     console.log("admin feedback query failed:", error.message);
     return { status: 500, error: "Could not read feedback." };
+  }
+}
+
+/**
+ * Is a document's own chunks in Vectorize at all? Same question this was
+ * answered for by hand on 2026-09-03 (ISBA/31/C/CRP.1/Rev.3 turned out to
+ * have zero embedded chunks despite 585 rows in D1) — exposed as an admin
+ * endpoint so the daily feedback-review routine can run the same check
+ * itself, using the Worker's own VECTORIZE binding rather than needing
+ * Cloudflare account credentials of its own.
+ *
+ * Samples up to 20 chunk_ids for the code (matches Vectorize's own
+ * get-by-ids batch limit) rather than checking every chunk of a
+ * hundreds-of-pages document — if a document was embedded at all, it was
+ * embedded as a whole batch job, so a sample either comes back all-present
+ * or all-missing in practice; this is a smoke test, not an exhaustive audit.
+ */
+async function handleAdminDocStatus(env, code) {
+  if (!code) return { status: 400, error: "code is required." };
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT chunk_id FROM chunks WHERE code = ? LIMIT 20`,
+    ).bind(code).all();
+    if (!results.length) return { status: 404, error: "No chunks in D1 for that code." };
+
+    const ids = results.map((r) => r.chunk_id);
+    const found = await env.VECTORIZE.getByIds(ids);
+    const foundIds = new Set(found.map((v) => v.id));
+    const missing = ids.filter((id) => !foundIds.has(id));
+
+    return {
+      status: 200,
+      code,
+      sampled: ids.length,
+      embedded: foundIds.size,
+      missing,
+    };
+  } catch (error) {
+    console.log("admin doc-status query failed:", error.message);
+    return { status: 500, error: "Could not check document status." };
   }
 }
 
@@ -1949,6 +1993,17 @@ export default {
         const result = await handleAdminFeedback(env, since);
         if (result.status !== 200) return json({ error: result.error }, result.status);
         return json({ feedback: result.feedback });
+      }
+
+      if (url.pathname === "/admin/doc-status") {
+        const key = request.headers.get("X-Admin-Key");
+        if (!key || key !== env.ADMIN_KEY) {
+          return json({ error: "Invalid or missing admin key." }, 401);
+        }
+        const code = url.searchParams.get("code");
+        const result = await handleAdminDocStatus(env, code);
+        if (result.status !== 200) return json({ error: result.error }, result.status);
+        return json(result);
       }
 
       if (url.pathname.startsWith("/doc/")) {
