@@ -92,15 +92,22 @@ Rules:
   knowledge into a passage-based answer, and do not reach for outside knowledge just because a
   question is answerable that way — the passages are still the first and preferred source for
   anything they DO cover.
-- The one narrow exception: if, after genuinely checking, NONE of the passages address the
-  question's real subject at all — not a weak match, an absent one — you may answer from your
-  own general knowledge instead of a bare refusal, but ONLY if you make this unmistakable. Start
-  that answer with the exact literal marker \`[[GENERAL_KNOWLEDGE]]\` on its own line, then a
-  normal answer with no document-code citations in it, since none exist for this answer's claims.
-  Never put that marker on an answer that also cites a document code — a claim is either grounded
-  in a passage (cited, no marker) or general knowledge (marker, no citation), never both at once.
-  When genuinely unsure whether a passage addresses the topic, treat it as if it does not and use
-  the marker rather than guessing a citation for an unsupported claim.
+- Two narrow, clearly-marked exceptions where general knowledge may appear — never silently
+  blended into a cited sentence, always in its own clearly separated block:
+  (a) NONE of the passages address the question's real subject at all — not a weak match, an
+      absent one. Answer from general knowledge instead of a bare refusal. Start the ENTIRE
+      answer with the exact literal marker \`[[GENERAL_KNOWLEDGE]]\` on its own line, then the
+      answer, with no document-code citations in it since none exist for these claims.
+  (b) The passages DO genuinely answer part of the question — write that part normally, cited,
+      following every rule above — but leave a real, specific gap general knowledge could fill.
+      Write the cited part first as normal, then on its own new line write the exact literal
+      marker \`[[GENERAL_KNOWLEDGE]]\` followed by ONLY the supplementary material that fills the
+      gap, with no document-code citations in this trailing part either.
+  In both cases, everything AFTER the marker must be free of document-code citations, and
+  everything BEFORE it (case b) must follow the normal citation rules exactly as if the marker
+  did not exist. Never use the marker to avoid the work of citing something the passages actually
+  support — it exists for a genuine gap, not convenience. When genuinely unsure whether a passage
+  addresses part of the topic, treat it as if it does not rather than guessing a citation.
 - These are two DIFFERENT failures, and only one of them is forbidden:
   (1) INVENTING a fact that appears nowhere in the passages, filled in from your own training —
       forbidden, always. A passage MENTIONING something is not the same as it ANSWERING the
@@ -513,22 +520,40 @@ function categoryFor(passage) {
   return "External / stakeholder source";
 }
 
-// Marker the model is instructed to prepend (see SYSTEM_PROMPT) when it
-// answers from general knowledge rather than the corpus, because nothing
-// retrieved actually addressed the question. Stripped before display; its
-// presence drives a visibly different UI treatment client-side (see
-// `.gk-banner` in the chat page) instead of the normal citation flow, so a
-// general-knowledge answer can never be mistaken for a cited one.
+// Marker the model is instructed to write (see SYSTEM_PROMPT) wherever it
+// switches from passage-grounded to general knowledge. Two positions, two
+// meanings, both stripped before display and both driving a visibly
+// different UI treatment (see `.gk-banner`) instead of the normal citation
+// flow — a general-knowledge claim can never be mistaken for a cited one:
+//   - at the very START of the answer: the WHOLE answer is general
+//     knowledge (nothing retrieved addressed the question at all) —
+//     citations are suppressed entirely, since none of them are what the
+//     answer actually came from.
+//   - appearing LATER, after some real cited content: everything before it
+//     is a normal grounded answer (kept as-is, citations kept), everything
+//     after it is a clearly separated supplement filling a genuine gap the
+//     passages didn't cover — shown in its own banner, never merged into
+//     the cited text above it.
 const GENERAL_KNOWLEDGE_MARKER = "[[GENERAL_KNOWLEDGE]]";
 
 function splitGeneralKnowledge(text) {
   const trimmed = (text || "").trim();
-  if (!trimmed.startsWith(GENERAL_KNOWLEDGE_MARKER)) {
-    return { text: trimmed, generalKnowledge: false };
+  const idx = trimmed.indexOf(GENERAL_KNOWLEDGE_MARKER);
+
+  if (idx === -1) {
+    return { text: trimmed, generalKnowledge: false, supplement: null };
+  }
+  if (idx === 0) {
+    return {
+      text: trimmed.slice(GENERAL_KNOWLEDGE_MARKER.length).trim(),
+      generalKnowledge: true,
+      supplement: null,
+    };
   }
   return {
-    text: trimmed.slice(GENERAL_KNOWLEDGE_MARKER.length).trim(),
-    generalKnowledge: true,
+    text: trimmed.slice(0, idx).trim(),
+    generalKnowledge: false,
+    supplement: trimmed.slice(idx + GENERAL_KNOWLEDGE_MARKER.length).trim() || null,
   };
 }
 
@@ -788,12 +813,13 @@ async function handleAsk(env, question, history) {
   }
 
   const rawText = await answer(env, question, passages, topScore, history);
-  const { text, generalKnowledge } = splitGeneralKnowledge(rawText);
+  const { text, generalKnowledge, supplement } = splitGeneralKnowledge(rawText);
 
   return {
     question,
     answer: text,
     generalKnowledge,
+    supplement,
     disclaimer: "Answers are AI-generated and should be verified against the source document.",
     // No citations on a general-knowledge answer — the retrieved passages
     // weren't what it was actually built from, so listing them would imply
@@ -1152,9 +1178,11 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
   .disclaimer { font-size: 11px; color: var(--ink-faint); margin-top: 8px; }
 
   .gk-banner {
-    margin-top: 8px; padding: 7px 12px; font-size: 12px; font-weight: 600;
+    margin-top: 8px; padding: 8px 12px; font-size: 12px;
     color: #7a4a12; background: #fdf2e0; border: 1px solid #ecd3a3; border-radius: 7px;
   }
+  .gk-banner .gk-label { font-weight: 600; }
+  .gk-banner .gk-text { margin-top: 4px; font-weight: 400; white-space: pre-wrap; line-height: 1.5; }
 
   .citations-drop { margin-top: 10px; }
   .citations-drop summary {
@@ -1542,6 +1570,17 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
       data.citations.forEach(function (c) { box.appendChild(renderCitation(c)); });
       details.appendChild(box);
       msgEl.appendChild(details);
+    }
+
+    if (data.supplement) {
+      // The cited answer above this is untouched and still fully sourced —
+      // this is only the gap it didn't cover, kept in its own block rather
+      // than appended to the answer text so it's never mistaken for part of
+      // the cited material.
+      var supp = el("div", "gk-banner");
+      supp.appendChild(el("div", "gk-label", "\\u26A0\\uFE0F Beyond the ISA documents (general knowledge, unverified):"));
+      supp.appendChild(el("div", "gk-text", data.supplement));
+      msgEl.appendChild(supp);
     }
 
     if (data.disclaimer) msgEl.appendChild(el("div", "disclaimer", data.disclaimer));
