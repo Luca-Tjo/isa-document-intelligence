@@ -926,12 +926,21 @@ async function handleDoc(env, sha256) {
  * reacting to, which has already been shown by the time this runs.
  */
 async function handleFeedback(env, body) {
-  const rating = body.rating === "up" || body.rating === "down" ? body.rating : null;
-  if (!rating) return { status: 400, error: "rating must be \"up\" or \"down\"." };
+  // A thumb is no longer required — some feedback is genuinely neutral
+  // (a note about tone, a correction with no real up/down judgement), and
+  // forcing a rating just to leave a comment was actively discouraging
+  // people from bothering. "neutral" is a real third value in the DB, not
+  // NULL, so every row still has something to group and count by.
+  const rating = body.rating === "up" || body.rating === "down" ? body.rating : "neutral";
   const question = typeof body.question === "string" ? body.question.slice(0, 2000) : "";
   const answer = typeof body.answer === "string" ? body.answer.slice(0, 8000) : "";
   if (!question || !answer) return { status: 400, error: "question and answer are required." };
   const comment = typeof body.comment === "string" ? body.comment.slice(0, 2000) : null;
+  // A neutral submission still needs SOMETHING to say — no rating and no
+  // comment is nothing worth recording.
+  if (rating === "neutral" && !comment) {
+    return { status: 400, error: "Add a note, or pick a rating." };
+  }
   const citations = Array.isArray(body.citations) ? JSON.stringify(body.citations).slice(0, 8000) : null;
 
   try {
@@ -1695,6 +1704,10 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
     var panel = el("div", "feedback-panel");
     panel.hidden = true;
 
+    // A thumb is optional, not required — a note on its own ("citations were
+    // a bit off but otherwise fine") is real, useful feedback with no actual
+    // up/down judgement behind it. Submit only needs EITHER a chosen rating
+    // OR some note text, not both; clicking a chosen thumb again clears it.
     var chosen = null;
     var up = el("button", "fb-rate", "\\u{1F44D}");
     var down = el("button", "fb-rate", "\\u{1F44E}");
@@ -1702,23 +1715,33 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
     var note = document.createElement("textarea");
     note.className = "fb-note";
     note.rows = 2;
-    note.placeholder = "What was wrong or right about this answer? (optional)";
+    note.placeholder = "Anything to add? A rating alone is fine too — this can be left blank if you picked one.";
     var submit = el("button", "fb-submit", "Send feedback");
     submit.type = "button";
     submit.disabled = true;
     var status = el("div", "fb-status");
 
+    function refreshSubmit() {
+      submit.disabled = !chosen && !note.value.trim();
+    }
+
     function choose(rating, btn, other) {
-      chosen = rating;
-      btn.classList.add("chosen");
-      other.classList.remove("chosen");
-      submit.disabled = false;
+      if (chosen === rating) {
+        chosen = null;
+        btn.classList.remove("chosen");
+      } else {
+        chosen = rating;
+        btn.classList.add("chosen");
+        other.classList.remove("chosen");
+      }
+      refreshSubmit();
     }
     up.addEventListener("click", function () { choose("up", up, down); });
     down.addEventListener("click", function () { choose("down", down, up); });
+    note.addEventListener("input", refreshSubmit);
 
     submit.addEventListener("click", function () {
-      if (!chosen) return;
+      if (!chosen && !note.value.trim()) return;
       submit.disabled = true;
       status.textContent = "Sending…";
       fetch("/feedback", {
@@ -1727,7 +1750,7 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
         body: JSON.stringify({
           question: question,
           answer: data.answer || "",
-          rating: chosen,
+          rating: chosen || "neutral",
           comment: note.value.trim() || null,
           citations: data.citations || [],
         }),
