@@ -211,11 +211,44 @@ const STOPWORDS = new Set([
   "what", "is", "the", "of", "in", "a", "an", "and", "or", "to", "for",
   "this", "that", "be", "has", "have", "does", "do", "with", "on", "by",
   "are", "was", "were", "been", "its", "it", "as", "at", "into", "about",
+  "will", "when", "how", "why", "who", "can", "could", "would", "should",
+  "did", "if", "any", "there", "which", "there's", "isa's",
 ]);
 
 function significantWords(text) {
   return new Set((text.toLowerCase().match(/[a-z]{4,}/g) || [])
     .filter((w) => !STOPWORDS.has(w)));
+}
+
+// A question almost never spells out what a document title does — "REMP for
+// the Mid-Atlantic Ridge" vs. a title reading "Regional environmental
+// management plan for the Area of the northern Mid-Atlantic Ridge". Neither
+// embedding similarity nor an FTS keyword match closes that gap on its own;
+// this appends the expansion alongside the acronym so retrieval sees both.
+// Deliberately a short, hand-picked list of ISA-specific acronyms that
+// actually came up in real misses — not an attempt at a general acronym
+// dictionary, which would be its own maintenance burden for little gain.
+const ACRONYM_EXPANSIONS = {
+  REMP: "Regional Environmental Management Plan",
+  EIA: "Environmental Impact Assessment",
+  EIS: "Environmental Impact Statement",
+  LTC: "Legal and Technical Commission",
+  CCZ: "Clarion-Clipperton Zone",
+  PRZ: "Preservation Reference Zone",
+  APEI: "Area of Particular Environmental Interest",
+};
+
+// Used only to build the RETRIEVAL query (embedding + FTS) — never shown to
+// the model as the question, never stored, never displayed. The user's
+// actual wording is what gets answered and what appears in history.
+function expandForRetrieval(question) {
+  let expanded = question;
+  for (const [acronym, full] of Object.entries(ACRONYM_EXPANSIONS)) {
+    if (new RegExp(`\\b${acronym}\\b`).test(question)) {
+      expanded += ` (${full})`;
+    }
+  }
+  return expanded;
 }
 
 /**
@@ -304,10 +337,19 @@ async function flagshipAnchorSearch(env, question) {
 async function keywordSearch(env, question) {
   // FTS5 needs a bare term list; punctuation in a document code would be read
   // as query syntax.
+  //
+  // Traced a real miss on "When will the REMP for the Mid-Atlantic Ridge be
+  // published?": the old filter here was just w.length > 2, which lets
+  // "the", "for", "will", "when" all into the OR query as equal partners to
+  // "REMP" and "Ridge" — an FTS5 OR-match ranks by how many query terms a
+  // row hits, so a document that happens to contain several common words
+  // can out-rank the one real match on the rare, specific term. STOPWORDS
+  // (used elsewhere for the same reason, see significantWords) was never
+  // actually applied here before this fix.
   const terms = question
     .replace(/[^\p{L}\p{N}\s/]/gu, " ")
     .split(/\s+/)
-    .filter((w) => w.length > 2)
+    .filter((w) => w.length > 2 && !STOPWORDS.has(w.toLowerCase()))
     .slice(0, 12)
     .map((w) => `"${w}"`)
     .join(" OR ");
@@ -789,10 +831,14 @@ async function rerank(env, question, passages) {
 async function handleAsk(env, question, history) {
   const started = Date.now();
 
-  const vector = await embed(env, question);
+  // Acronym-expanded ONLY for retrieval (embedding + keyword search) — the
+  // model still sees, answers, and echoes back the user's actual wording;
+  // this never appears in the prompt, history, or anything displayed.
+  const retrievalQuery = expandForRetrieval(question);
+  const vector = await embed(env, retrievalQuery);
   const [semantic, keyword, codeMatch, flagship] = await Promise.all([
     semanticSearch(env, vector),
-    keywordSearch(env, question),
+    keywordSearch(env, retrievalQuery),
     exactCodeSearch(env, question),
     flagshipAnchorSearch(env, question),
   ]);
