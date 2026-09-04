@@ -553,7 +553,7 @@ async function loadPassages(env, ids) {
   if (!ids.length) return [];
   const placeholders = ids.map(() => "?").join(",");
   const { results } = await env.DB.prepare(
-    `SELECT chunk_id, label, code, page, text, pubdate, language, tier, doc
+    `SELECT chunk_id, label, code, page, text, pubdate, language, tier, doc, folder
      FROM chunks WHERE chunk_id IN (${placeholders})`,
   ).bind(...ids).all();
 
@@ -751,7 +751,7 @@ function preferExactSession(passages, question) {
 function preferDecisions(passages) {
   return [...passages].sort((a, b) => {
     const rank = (p) => {
-      const role = documentRole(p.label);
+      const role = documentRole(p.label, p.folder);
       return role === "decision" ? 0 : role === "narrative" ? 2 : 1;
     };
     return rank(a) - rank(b);
@@ -786,7 +786,14 @@ function preferDecisions(passages) {
  * decision just leading. So this only feeds a ranking BOOST (rerank()) and
  * a display-order preference (preferDecisions()) — never removes anything.
  */
-function documentRole(label) {
+function documentRole(label, folder) {
+  // ISA's own website (see harvest_webpages.py) is real, tier=primary
+  // content, but a status/programme page always DESCRIBES something rather
+  // than BEING the decision itself — exactly what "narrative" already
+  // means here. No new tier needed for this; it gets the identical
+  // treatment an Annual Report gets, on purpose.
+  if (folder === "Website") return "narrative";
+
   const l = (label || "").toLowerCase();
   if (/\bdecision of the (council|assembly)\b/.test(l)) return "decision";
   if (
@@ -814,6 +821,7 @@ function documentRole(label) {
  * is usually enough for a reader to see who actually wrote it.
  */
 function categoryFor(passage) {
+  if (passage.folder === "Website") return "ISA website";
   const label = (passage.label || "").toLowerCase();
   if (passage.tier !== "secondary") {
     if (/technical stud/i.test(label)) return "Technical Study";
@@ -867,18 +875,23 @@ function splitGeneralKnowledge(text) {
 function citationsFor(passages) {
   const documents = new Map();
   for (const passage of passages) {
+    // Website-sourced passages (see harvest_webpages.py) store the live URL
+    // in `code`, since these pages have no ISBA code — grouping still keys
+    // on that URL so multiple chunks from the same page merge, same as any
+    // other document, it just isn't shown as a "code" in the citation card.
+    const isWebsite = passage.folder === "Website";
     const key = passage.code || passage.label;
     const held = documents.get(key);
     if (held) {
-      if (!held.pages.includes(passage.page)) held.pages.push(passage.page);
+      if (passage.page && !held.pages.includes(passage.page)) held.pages.push(passage.page);
       continue;
     }
     documents.set(key, {
       document: passage.label,
-      code: passage.code,
+      code: isWebsite ? null : passage.code,
       tier: passage.tier === "secondary" ? "secondary" : "primary",
       category: categoryFor(passage),
-      pages: [passage.page],
+      pages: isWebsite ? [] : [passage.page],
       date: passage.pubdate,
       language: passage.language,
       excerpt: passage.text.slice(0, 320).trim() + "…",
@@ -887,8 +900,10 @@ function citationsFor(passages) {
       // real object key includes the file extension (.pdf, .docx…), which
       // isn't stored anywhere in D1, so the doc route resolves it by listing
       // R2 with this hash as the prefix rather than assuming .pdf for
-      // everything.
-      sha: passage.doc,
+      // everything. Null for a website citation — there is no R2 file.
+      sha: isWebsite ? null : passage.doc,
+      // A website citation links straight to the live page instead.
+      url: isWebsite ? passage.code : null,
     });
   }
   return [...documents.values()].map((citation) => ({
@@ -953,9 +968,17 @@ async function answer(env, question, passages, topScore, history) {
       // DECISION/NARRATIVE only shown when documentRole() actually has an
       // opinion — most passages are neither, and an empty label would just
       // be noise. See documentRole()'s docstring for what these mean and why.
-      const role = documentRole(p.label);
+      const role = documentRole(p.label, p.folder);
       const roleTag = role !== "neutral" ? ` ${role.toUpperCase()}` : "";
-      return `${tag}${roleTag} — ${p.code || p.label} — page ${p.page}\n${p.text}`;
+      // A website passage's `code` is the live URL (see citationsFor) — never
+      // shown here. Told to "cite the code", the model will cite whatever it
+      // sees in this position; shown a URL, it cited the URL verbatim, which
+      // then can't match anything in citationIndex() client-side (that only
+      // indexes by document TITLE for a source with no real code). Always
+      // the title for these, so the model always has something citable that
+      // actually resolves to a link.
+      const identity = p.folder === "Website" ? p.label : (p.code || p.label);
+      return `${tag}${roleTag} — ${identity} — page ${p.page}\n${p.text}`;
     })
     .join("\n\n---\n\n");
 
@@ -1079,7 +1102,7 @@ async function rerank(env, question, passages) {
     // it does not overrule a reranker score that says a passage is genuinely
     // far more relevant.
     const roleBoost = (id) => {
-      const role = documentRole(passages[id] && passages[id].label);
+      const role = documentRole(passages[id] && passages[id].label, passages[id] && passages[id].folder);
       if (role === "decision") return 1.4;
       if (role === "narrative") return 0.85;
       return 1;
@@ -1981,6 +2004,15 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
         openDocument(c.sha);
       });
       wrap.appendChild(link);
+    } else if (c.url) {
+      // A website citation — a plain link is fine here, unlike a PDF
+      // citation: it goes TO the public site, never carries our passcode
+      // anywhere, so there's nothing to protect by fetching it as a blob.
+      var webLink = el("a", "view-src", "View on isa.org.jm \\u2192");
+      webLink.href = c.url;
+      webLink.target = "_blank";
+      webLink.rel = "noopener";
+      wrap.appendChild(webLink);
     }
     return wrap;
   }
@@ -2072,11 +2104,15 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
       frag.appendChild(document.createTextNode("["));
       resolved.forEach(function (r, i) {
         if (i > 0) frag.appendChild(document.createTextNode(", "));
-        if (r.hit && r.hit.sha) {
+        if (r.hit && (r.hit.sha || r.hit.url)) {
           var label = r.hit.code || shortLabel(r.hit.document, 40) || r.tok;
           var link = el("span", "cite-link", label);
           link.title = r.hit.document || r.hit.code || "";
-          link.addEventListener("click", function () { openDocument(r.hit.sha); });
+          if (r.hit.sha) {
+            link.addEventListener("click", function () { openDocument(r.hit.sha); });
+          } else {
+            link.addEventListener("click", function () { window.open(r.hit.url, "_blank", "noopener"); });
+          }
           frag.appendChild(link);
         } else {
           frag.appendChild(document.createTextNode(r.tok));
@@ -2117,7 +2153,7 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
       // line and a next line that is nothing but dashes/colons/pipes/spaces,
       // rather than requiring a specific leading-pipe shape.
       var looksLikeSeparator = function (s) {
-        return /^[\s|:-]+$/.test(s) && s.indexOf("-") !== -1;
+        return /^[\\s|:-]+$/.test(s) && s.indexOf("-") !== -1;
       };
       if (line.indexOf("|") !== -1 && i + 1 < lines.length && looksLikeSeparator(lines[i + 1])) {
         flushPara();
