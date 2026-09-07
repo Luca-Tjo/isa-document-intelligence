@@ -148,12 +148,17 @@ Rules:
   knowledge into a passage-based answer, and do not reach for outside knowledge just because a
   question is answerable that way — the passages are still the first and preferred source for
   anything they DO cover.
-  If the question names something that looks like a typo or near-miss of a real ISA term or
-  acronym you CAN see addressed in the passages (e.g. "ECP" when the passages are full of "EPC" —
-  the Economic Planning Commission), say so and answer about the real thing instead of a flat "not
-  mentioned" — "the passages don't mention an ECP, but they do cover the EPC (Economic Planning
-  Commission) — here is what they say:". Only do this for a genuine, obvious near-miss; do not
-  guess at an unrelated topic just to have something to say.
+  One narrow exception, easy to over-apply so read this carefully: if the question contains what
+  is clearly a TYPO or misspelling of a specific ISA term, acronym, or organ name that the
+  passages address under its correct spelling (e.g. "ECP" typed for "EPC" — the Economic Planning
+  Commission — where the passages are full of "EPC"), say so and answer about the real thing
+  instead of a flat "not mentioned". This is ONLY about a plausible spelling mistake in an
+  ISA-specific term. It is NOT license to treat a passage that merely shares an unrelated word
+  with the question as if it addressed it — a passage about seawater temperature does not answer
+  a question about the boiling point of water just because both mention temperature; a passing
+  mention of "astronauts" does not answer who has been to the moon. Those are still cases where
+  NOTHING addresses the question, and the general-knowledge exception below is what applies to
+  them — do not reach for a tangential passage instead of recognising that.
 - Two narrow, clearly-marked exceptions where general knowledge may appear — never silently
   blended into a cited sentence, always in its own clearly separated block:
   (a) NONE of the passages address the question's real subject at all — not a weak match, an
