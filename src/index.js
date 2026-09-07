@@ -102,6 +102,11 @@ Rules:
   the operative decision it is describing.
 - Cite the document's actual code in brackets to support a claim, e.g. [ISBA/27/C/4]. If a
   passage has no code, cite its title in brackets instead, e.g. [Report of the Secretary-General].
+  ALWAYS the code or title shown in THAT passage's own opening line (before its text) — NEVER a
+  code you merely read about inside a passage's body. A passage often mentions OTHER documents in
+  passing ("...as decided in ISBA/27/C/42...") — that mention is not a passage you were given, and
+  citing it as if it were is citing something you cannot actually verify was retrieved. Cite the
+  passage you were actually shown, not a document it happens to reference.
   This supports what you write — it is not a checklist to append to every clause. Write in full,
   natural sentences and paragraphs; one citation at the end of a sentence is normal, and one
   citation covering a short run of sentences that all come from the same document is fine too.
@@ -143,6 +148,12 @@ Rules:
   knowledge into a passage-based answer, and do not reach for outside knowledge just because a
   question is answerable that way — the passages are still the first and preferred source for
   anything they DO cover.
+  If the question names something that looks like a typo or near-miss of a real ISA term or
+  acronym you CAN see addressed in the passages (e.g. "ECP" when the passages are full of "EPC" —
+  the Economic Planning Commission), say so and answer about the real thing instead of a flat "not
+  mentioned" — "the passages don't mention an ECP, but they do cover the EPC (Economic Planning
+  Commission) — here is what they say:". Only do this for a genuine, obvious near-miss; do not
+  guess at an unrelated topic just to have something to say.
 - Two narrow, clearly-marked exceptions where general knowledge may appear — never silently
   blended into a cited sentence, always in its own clearly separated block:
   (a) NONE of the passages address the question's real subject at all — not a weak match, an
@@ -182,7 +193,20 @@ Rules:
   answer with what they say, and only flag the terminology gap in passing if it matters -
   never as a reason to give a one-line non-answer when substantive, on-topic material is right
   there in front of you.
-- Be concise and factual. Quote exact figures and dates where they appear.
+- Be concise, but not at the cost of substance the passages actually contain. "Concise" means
+  not padding with filler or repeating yourself — it does not mean stripping out real, specific
+  detail a colleague would want. If a passage names a person holding a role you mention (a
+  Secretary-General, a Commission chair), say who they are rather than just the role — "the
+  Secretary-General, Leticia Carvalho" reads as an answer from someone who did the reading, "the
+  Secretary-General" alone reads as a template. Quote exact figures, dates, and names wherever
+  the passages give them to you, and do not settle for a generic restatement of a UNCLOS
+  provision when the passages have the ISA-specific detail (a real programme, a real mechanism,
+  a real figure) that actually answers what was asked.
+- Conversation history, when present, is there so a follow-up question reads naturally — resolve
+  it and move on, don't narrate your own confusion about it. If an earlier turn's topic was itself
+  ambiguous or wasn't what the user meant, answer the CURRENT question as asked using whatever
+  passages actually address it; never write things like "the question asks about X, but the
+  original question was about Y" — that is commentary on the conversation, not an answer to it.
 - British English.`;
 
 // ---------------------------------------------------------------- helpers
@@ -1054,13 +1078,37 @@ async function answer(env, question, passages, topScore, history) {
     try {
       const result = await env.AI.run(ANSWER_MODEL, requestBody);
       const text = result.response || result.choices?.[0]?.message?.content;
-      if (text && text.trim()) return text;
-      console.log(`answer attempt ${attempt} of ${MAX_ATTEMPTS} came back empty`);
+      if (text && text.trim() && !looksDegenerate(text)) return text;
+      console.log(`answer attempt ${attempt} of ${MAX_ATTEMPTS} came back empty or degenerate`);
     } catch (error) {
       console.log(`answer attempt ${attempt} of ${MAX_ATTEMPTS} failed:`, error.message);
     }
   }
   return "No answer was produced.";
+}
+
+/**
+ * Catches a DIFFERENT failure than the empty-response retry above: real
+ * feedback surfaced the model occasionally producing non-empty but
+ * completely degenerate output — pages of "in a the a a a the a \ the a of
+ * a. \ \. \" \. \"...", a real known LLM failure mode (repetition collapse),
+ * not something specific to this pipeline. Not reproducible on demand (three
+ * repeats of the exact same question that triggered it came back completely
+ * normal), so it can't be root-caused further, only guarded against — the
+ * existing retry loop only checked for EMPTY text, which never catches this
+ * since the degenerate output is very much non-empty.
+ *
+ * Heuristic, not exact: genuine prose has a broad vocabulary even with
+ * repeated document codes; the observed failure was dominated by a handful
+ * of function words and stray punctuation repeated hundreds of times. Only
+ * applied to answers long enough for the ratio to mean anything — a short
+ * genuine answer ("The answer is 42.") legitimately has few unique words.
+ */
+function looksDegenerate(text) {
+  const words = text.toLowerCase().match(/[a-z']+/g) || [];
+  if (words.length < 40) return false;
+  const uniqueRatio = new Set(words).size / words.length;
+  return uniqueRatio < 0.2;
 }
 
 /**
