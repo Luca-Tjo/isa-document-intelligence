@@ -1530,13 +1530,6 @@ const SEA_DECOR = `<div class="sea-decor" aria-hidden="true">
   <svg class="decor-bubble" viewBox="0 0 20 20" style="width:12px; right:20%; bottom:4%; color:var(--teal-light); animation-delay:-2.5s; animation-duration:9s;">
     <circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="2"/>
   </svg>
-  <svg class="decor-drift" viewBox="0 -8 100 48" style="width:78px; right:4%; bottom:5%; color:var(--teal); animation-delay:-3.5s; animation-duration:10s;">
-    <path d="M10 26 Q10 12 32 12 L64 12 Q90 12 90 26 Q90 38 64 38 L32 38 Q10 38 10 26 Z" fill="none" stroke="currentColor" stroke-width="2.5"/>
-    <path d="M42 12 L42 2 L56 2 L56 12" fill="none" stroke="currentColor" stroke-width="2.5"/>
-    <path d="M49 2 L49 -6" fill="none" stroke="currentColor" stroke-width="2"/>
-    <path d="M90 20 L99 14 L99 32 L90 26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
-    <circle cx="26" cy="26" r="2.5" fill="currentColor"/>
-  </svg>
 </div>`;
 
 // The chat page. Deliberately one file with no build step, matching the rest
