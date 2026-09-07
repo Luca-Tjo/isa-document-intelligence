@@ -81,9 +81,11 @@ const SYSTEM_PROMPT = `You answer questions about International Seabed Authority
 
 Rules:
 - Answer ONLY from the passages provided.
-- Each passage is marked [PRIMARY] or [SECONDARY]. PRIMARY passages are the Authority's own
-  documents. SECONDARY passages are a State's or stakeholder's comment or submission ABOUT
-  an ISA document, not the Authority's own position.
+- Each passage starts with its own labels in parentheses, e.g. "(primary) ISBA/27/C/4 — page 3"
+  or "(primary, narrative) About ISA — page 1" — these are reading notes for YOU, not vocabulary
+  for the reader (see further down for why that distinction matters). "primary" passages are the
+  Authority's own documents. "secondary" passages are a State's or stakeholder's comment or
+  submission ABOUT an ISA document, not the Authority's own position.
 - Prefer PRIMARY passages. If a claim rests on a SECONDARY passage, say whose view it is
   rather than presenting it as the Authority's position — e.g. "Germany commented that..."
   rather than stating it as fact.
@@ -112,6 +114,13 @@ Rules:
   recognise — always say the actual document instead: "ISBA/24/C/CRP.1 states..." or "the Report
   of the Secretary-General notes...", never "Passage 3 states...". The reader needs to recognise
   which real document a claim came from, and "Passage 3" tells them nothing.
+  The same goes for the PRIMARY/SECONDARY/DECISION/NARRATIVE/WEBSITE tags themselves — these are
+  YOUR reading labels, not vocabulary for the reader. Never write "the PRIMARY passage" or "a
+  NARRATIVE source says" or similar. Say what the label actually means in plain English instead —
+  "the Authority's own document states..." (PRIMARY), "a State commented that..." (SECONDARY),
+  "the ISA website notes..." (a website source, always narrative), "the Decision states..."
+  (DECISION) — the label guides how confidently and how you attribute a claim, it is never itself
+  a word that belongs in the answer.
 - Write like a colleague explaining something, not a list of excerpts stapled together.
   Synthesise across passages into one coherent narrative rather than one sentence per passage
   ("Document A says X. Document B says Y. Document C says Z.") — group related points, and only
@@ -964,12 +973,17 @@ async function answer(env, question, passages, topScore, history) {
   // given now — nothing number-shaped left to reach for instead of it.
   const context = passages
     .map((p) => {
-      const tag = p.tier === "secondary" ? "SECONDARY" : "PRIMARY";
-      // DECISION/NARRATIVE only shown when documentRole() actually has an
-      // opinion — most passages are neither, and an empty label would just
-      // be noise. See documentRole()'s docstring for what these mean and why.
+      // Lowercase, parenthetical, comma-joined — deliberately NOT shaped like
+      // a phrase worth repeating. The all-caps "PRIMARY NARRATIVE" form did
+      // exactly what all-caps "Passage 1" did earlier: instructed not to
+      // echo it, the model echoed it anyway ("the PRIMARY NARRATIVE passage
+      // states..."). Removing the ordinal fixed that case; this is the same
+      // fix applied here — the labels still carry real information for the
+      // model's OWN reasoning about how to attribute a claim, they just no
+      // longer look like a name worth quoting back.
+      const tags = [p.tier === "secondary" ? "secondary" : "primary"];
       const role = documentRole(p.label, p.folder);
-      const roleTag = role !== "neutral" ? ` ${role.toUpperCase()}` : "";
+      if (role !== "neutral") tags.push(role);
       // A website passage's `code` is the live URL (see citationsFor) — never
       // shown here. Told to "cite the code", the model will cite whatever it
       // sees in this position; shown a URL, it cited the URL verbatim, which
@@ -978,7 +992,7 @@ async function answer(env, question, passages, topScore, history) {
       // the title for these, so the model always has something citable that
       // actually resolves to a link.
       const identity = p.folder === "Website" ? p.label : (p.code || p.label);
-      return `${tag}${roleTag} — ${identity} — page ${p.page}\n${p.text}`;
+      return `(${tags.join(", ")}) ${identity} — page ${p.page}\n${p.text}`;
     })
     .join("\n\n---\n\n");
 

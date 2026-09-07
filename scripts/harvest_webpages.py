@@ -273,12 +273,26 @@ def vectorize_upsert(vectors: list[dict]) -> bool:
     return True
 
 
-def d1_execute(sql: str, params: list | None = None) -> dict | None:
+def d1_execute(sql: str, params: list | None = None, _retried: bool = False) -> dict | None:
+    """
+    Real run turned up two distinct failures this hits: a 401 (wrangler's
+    OAuth token expired mid-run — retried once with a fresh token, same
+    pattern embed() already used), and "too many SQL variables" on a large
+    page's batched INSERT (D1's per-statement variable limit is lower than
+    plain SQLite's — see the caller, which now sub-batches instead of one
+    INSERT per page regardless of size). Both silently orphaned a page's
+    Vectorize upsert (which runs BEFORE this) with no matching D1 row,
+    caught only by checking the real output log line by line after the
+    "successful" run finished — a page can look processed and still be
+    incomplete. Worth remembering for anything else built the same way.
+    """
     url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/d1/database/{DATABASE_ID}/query"
     body = {"sql": sql}
     if params is not None:
         body["params"] = params
     resp = requests.post(url, headers={"Authorization": f"Bearer {token()}"}, json=body, timeout=60)
+    if resp.status_code in (401, 403) and not _retried:
+        return d1_execute(sql, params, _retried=True)  # token() re-runs `wrangler whoami` each call
     if resp.status_code != 200:
         print(f"  D1 query failed: HTTP {resp.status_code}: {resp.text[:200]}")
         return None
@@ -335,22 +349,31 @@ def process_page(url: str, lastmod: str | None, apply: bool) -> int:
     # point is documentRole() classifying anything folder='Website' as
     # "narrative" (a status page describes, it doesn't decide) — the exact
     # same mechanism an Annual Report already gets, not a new one.
-    placeholders = ",".join(["(?,?,?,?,?,?,?,?,?)"] * len(d1_rows))
-    flat = [v for row in d1_rows for v in row]
-    result = d1_execute(
-        f"INSERT OR REPLACE INTO chunks (chunk_id, doc, page, label, code, folder, language, pubdate, text) "
-        f"VALUES {placeholders}",
-        flat,
-    )
-    if result is None:
-        return 0
-    # One batched statement instead of one D1 round-trip per chunk — the
-    # pilot ran this as N separate calls per page; for a page with a dozen
-    # chunks that's a dozen sequential network round-trips for no reason,
-    # the exact same batching the main chunks INSERT above already does.
-    fts_placeholders = ",".join(["(?,?)"] * len(d1_rows))
-    fts_flat = [v for chunk_id, _, _, _, _, _, _, _, chunk_text_ in d1_rows for v in (chunk_id, chunk_text_)]
-    d1_execute(f"INSERT OR REPLACE INTO chunks_fts (chunk_id, text) VALUES {fts_placeholders}", fts_flat)
+    #
+    # D1_ROW_BATCH caps each INSERT at a small row count regardless of how
+    # many chunks one page produced — a real 15-chunk page ("Member
+    # States") hit "too many SQL variables" doing all of them in one
+    # statement. D1's actual per-statement variable ceiling is lower than
+    # plain SQLite's default of 999; an 11-chunk page (99 variables at 9
+    # columns/row) succeeded elsewhere in the same run, so 8 rows/statement
+    # (72 variables) is a safely conservative batch size, not a guess.
+    D1_ROW_BATCH = 8
+    for start in range(0, len(d1_rows), D1_ROW_BATCH):
+        batch = d1_rows[start:start + D1_ROW_BATCH]
+        placeholders = ",".join(["(?,?,?,?,?,?,?,?,?)"] * len(batch))
+        flat = [v for row in batch for v in row]
+        result = d1_execute(
+            f"INSERT OR REPLACE INTO chunks (chunk_id, doc, page, label, code, folder, language, pubdate, text) "
+            f"VALUES {placeholders}",
+            flat,
+        )
+        if result is None:
+            return 0
+
+        fts_placeholders = ",".join(["(?,?)"] * len(batch))
+        fts_flat = [v for chunk_id, _, _, _, _, _, _, _, chunk_text_ in batch for v in (chunk_id, chunk_text_)]
+        if d1_execute(f"INSERT OR REPLACE INTO chunks_fts (chunk_id, text) VALUES {fts_placeholders}", fts_flat) is None:
+            return 0
 
     return len(chunks)
 
