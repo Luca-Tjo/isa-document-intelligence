@@ -344,11 +344,27 @@ def process_page(url: str, lastmod: str | None, apply: bool) -> int:
     )
     if result is None:
         return 0
-    for chunk_id, _, _, _, _, _, _, _, chunk_text_ in d1_rows:
-        d1_execute("INSERT OR REPLACE INTO chunks_fts (chunk_id, text) VALUES (?, ?)",
-                   [chunk_id, chunk_text_])
+    # One batched statement instead of one D1 round-trip per chunk — the
+    # pilot ran this as N separate calls per page; for a page with a dozen
+    # chunks that's a dozen sequential network round-trips for no reason,
+    # the exact same batching the main chunks INSERT above already does.
+    fts_placeholders = ",".join(["(?,?)"] * len(d1_rows))
+    fts_flat = [v for chunk_id, _, _, _, _, _, _, _, chunk_text_ in d1_rows for v in (chunk_id, chunk_text_)]
+    d1_execute(f"INSERT OR REPLACE INTO chunks_fts (chunk_id, text) VALUES {fts_placeholders}", fts_flat)
 
     return len(chunks)
+
+
+def already_harvested() -> set[str]:
+    """sha256(url) for every page already written — a long run over a real
+    network WILL get interrupted (confirmed: a multi-day host sleep mid-run
+    corrupted a subprocess timeout deadline and killed the process at page
+    111/381). Re-running should pick up where it left off, not re-fetch,
+    re-embed, and re-write 111 pages for nothing."""
+    result = d1_execute("SELECT DISTINCT doc FROM chunks WHERE folder = ?", [FOLDER_MARK])
+    if not result:
+        return set()
+    return {row["doc"] for row in result["result"][0]["results"]}
 
 
 def main() -> None:
@@ -376,6 +392,13 @@ def main() -> None:
         if args.limit:
             urls = urls[:args.limit]
 
+    if args.apply:
+        done = already_harvested()
+        if done:
+            before = len(urls)
+            urls = [(u, lm) for u, lm in urls if hashlib.sha256(u.encode()).hexdigest() not in done]
+            print(f"Resuming: {before - len(urls)} pages already harvested, {len(urls)} remaining")
+
     if args.apply and not args.pilot and not args.limit:
         confirm = input(f"About to embed and write {len(urls)} pages to PRODUCTION D1/Vectorize. Type 'yes' to continue: ")
         if confirm.strip().lower() != "yes":
@@ -385,7 +408,14 @@ def main() -> None:
     total_chunks = 0
     for i, (url, lastmod) in enumerate(urls, 1):
         print(f"[{i}/{len(urls)}] {url}")
-        total_chunks += process_page(url, lastmod, apply=args.apply)
+        try:
+            total_chunks += process_page(url, lastmod, apply=args.apply)
+        except Exception as error:  # noqa: BLE001
+            # One page's failure — a token hiccup, a transient network error,
+            # a malformed page — must not take down a 380-page run. Print
+            # and move on; a re-run picks up anything skipped this way via
+            # already_harvested() above.
+            print(f"  FAILED, skipping: {str(error)[:160]}")
         if args.apply:
             time.sleep(0.3)  # polite delay against ISA's own server
 
