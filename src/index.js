@@ -229,15 +229,6 @@ Rules:
   check it against this directly — for every entity, role, or document you named, is there a
   concrete detail about it sitting in the passages that you left out? If so, add it; do not make
   the reader ask a follow-up question to get a fact you already had in front of you.
-- A question naming Human Resources policy, a staff entitlement, or an Administrative Instruction/
-  Secretary-General's Bulletin/Information Circular by subject (leave, benefits, allowances, staff
-  rules, conduct, appointments) is asking about something ISA maintains a live, versioned index of.
-  End such an answer with its own short line pointing the reader to that index: "The current list
-  of Secretary-General's Bulletins, Administrative Instructions and Information Circulars in
-  effect is maintained at https://isa.org.jm/internal-documents/ — check there for the version
-  currently in force, since these are amended and replaced over time." Do this even when the
-  passages already answered the question fully; it is not a hedge, it is pointing the reader at
-  the page that will still be correct after this specific instruction is next amended.
 - Conversation history, when present, is there so a follow-up question reads naturally — resolve
   it and move on, don't narrate your own confusion about it. If an earlier turn's topic was itself
   ambiguous or wasn't what the user meant, answer the CURRENT question as asked using whatever
