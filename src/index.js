@@ -413,6 +413,38 @@ function extractSessionNumber(question) {
   return cardinal ? cardinal[1] : null;
 }
 
+// A session's Council output outnumbers its Assembly output by an order of
+// magnitude (dozens of Council documents per session vs. a handful of
+// Assembly agenda items and draft decisions), and Council documents tend to
+// be the topically dense, keyword-rich ones (statements, LTC reports) next
+// to the Assembly's terse procedural ones (provisional agenda, observer
+// status requests). Traced directly to a real failure: asked what the
+// Assembly did at the 30th session, the model correctly reported that none
+// of its passages covered it — because the session-anchored FTS search
+// above, unfiltered by organ, filled its 60-slot pool almost entirely with
+// Council material that scored higher on generic terms like "session" and
+// "decisions", even though real Assembly documents for that exact session
+// exist in the corpus (ISBA/30/A/L.2, ISBA/30/A/L.3, and others). When the
+// question names an organ explicitly, narrow the code pattern to that
+// organ's own segment so its (comparatively sparse) documents are not
+// competing against the whole session's Council output for the same slots.
+const ORGAN_CODES = {
+  assembly: "A",
+  council: "C",
+  "legal and technical commission": "LTC",
+  "finance committee": "FC",
+};
+
+function extractOrgan(question) {
+  const lower = question.toLowerCase();
+  for (const [name, code] of Object.entries(ORGAN_CODES)) {
+    if (lower.includes(name)) return code;
+  }
+  // "LTC" as a bare acronym, not as part of another word.
+  if (/\bltc\b/i.test(question)) return "LTC";
+  return null;
+}
+
 async function sessionAnchorSearch(env, question) {
   const session = extractSessionNumber(question);
   if (!session) return [];
@@ -420,17 +452,31 @@ async function sessionAnchorSearch(env, question) {
   const terms = buildFtsTerms(question);
   if (!terms) return [];
 
-  try {
-    const { results } = await env.DB.prepare(
-      `SELECT f.chunk_id FROM chunks_fts f
-       JOIN chunks c ON c.chunk_id = f.chunk_id
-       WHERE chunks_fts MATCH ? AND c.code LIKE ?
-       ORDER BY rank LIMIT 60`,
-    ).bind(terms, `ISBA/${session}/%`).all();
-    return results.map((r) => r.chunk_id);
-  } catch {
-    return [];              // a query fault must not break the answer
+  const organ = extractOrgan(question);
+  const patterns = organ
+    ? [`ISBA/${session}/${organ}/%`, `ISBA/${session}/%`]
+    : [`ISBA/${session}/%`];
+
+  for (const pattern of patterns) {
+    try {
+      const { results } = await env.DB.prepare(
+        `SELECT f.chunk_id FROM chunks_fts f
+         JOIN chunks c ON c.chunk_id = f.chunk_id
+         WHERE chunks_fts MATCH ? AND c.code LIKE ?
+         ORDER BY rank LIMIT 60`,
+      ).bind(terms, pattern).all();
+      // The organ-narrowed pattern is tried first; only fall through to the
+      // whole-session pattern if it found nothing (a code-format mismatch,
+      // not just "the organ has few documents" — a genuine few results are
+      // still exactly what we wanted and should not be diluted by falling
+      // through).
+      if (results.length) return results.map((r) => r.chunk_id);
+    } catch {
+      // a query fault on one pattern must not break the answer — try the
+      // next pattern, or fall through to returning no anchor results.
+    }
   }
+  return [];
 }
 
 // Common words that carry no topic signal — kept short and generic on purpose;
