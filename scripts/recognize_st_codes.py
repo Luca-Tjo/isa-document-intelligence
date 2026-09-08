@@ -46,11 +46,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "metadata.sqlite"
 
+# These documents' own header reads "ISBA\nInternational Seabed Authority
+# /ST/AI/2020/4/Rev.1" - "ISBA" and "/ST/..." are split across a line break
+# by "International Seabed Authority", not adjacent. Requiring literal "ISBA"
+# immediately before "ST" (as an earlier version of this pattern did) misses
+# that header entirely and falls through to the first mid-body cross-
+# reference instead (e.g. "Pursuant to ... the Staff Rules (ISBA/ST/SGB/
+# 2020/1)") - silently mislabelling ~80% of matches with someone else's code.
+# Dropping the "ISBA" requirement and taking the first match works because
+# the header is physically first on the page; MAX_MATCH_POS below is a
+# sanity check against documents where it still isn't (rare: a scan gap in
+# the header itself), which are left uncoded rather than guessed at.
 ST_PATTERN = re.compile(
-    r"ISBA[/\-_ ]?ST[/\-_ ]?(SGB|AI|IC)[/\-_ ]?(\d{4})[/\-_ ]?(\d+)"
+    r"/ST[/\-_ ]?(SGB|AI|IC)[/\-_ ]?(\d{4})[/\-_ ]?(\d+)"
     r"(?:[/\-_ ]?(Rev|Add|Corr)\.?\s?(\d+))?",
     re.IGNORECASE,
 )
+MAX_MATCH_POS = 300
 
 SERIES_NAME = {"SGB": "Secretary-Generals-Bulletins",
               "AI": "Administrative-Instructions",
@@ -68,7 +80,7 @@ def find(connection: sqlite3.Connection) -> list[tuple]:
     found = []
     for row_key, text in rows:
         match = ST_PATTERN.search(text or "")
-        if not match:
+        if not match or match.start() > MAX_MATCH_POS:
             continue
         series, year, number, revtype, revnum = match.groups()
         code = f"ISBA/ST/{series.upper()}/{year}/{int(number)}"
