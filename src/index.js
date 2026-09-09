@@ -327,6 +327,43 @@ async function rewriteQuery(env, question, history) {
   }
 }
 
+// Titles a chat from its first exchange, replacing the client's fallback of
+// just truncating the raw first question at 42 characters (which reads
+// exactly like what it is — a cut-off sentence, not a title). Runs the
+// SAME cheap model already used for query rewriting, once per NEW chat
+// only (see the client's chatTitle()/renderSidebar() call site) — not on
+// every turn, so this adds no meaningful cost or latency to the answer
+// path itself; it's a separate, fire-and-forget request the client makes
+// after the first answer lands.
+const TITLE_SYSTEM = `Write a short title for a chat conversation, given its first question and answer. The conversation is about the International Seabed Authority (ISA), a UN-affiliated deep-seabed mining regulator — not the UN itself. Its own organs (the Assembly, the Council, the Secretariat) are ISA's, not the UN's — a question about "the Assembly" means ISA's Assembly, never the UN General Assembly, unless the passages themselves are actually about the UN.
+
+Rules:
+- 3 to 6 words. No trailing punctuation, no quotation marks, no surrounding brackets.
+- Describe the actual topic (e.g. "Annual leave entitlements", "Economic Planning Commission role"), not a generic label like "ISA question" or "Chat about seabed mining".
+- Output ONLY the title on one line — no explanation, no "Title:" prefix.`;
+
+async function generateTitle(env, question, answer) {
+  try {
+    const result = await env.AI.run(REWRITE_MODEL, {
+      messages: [
+        { role: "system", content: TITLE_SYSTEM },
+        { role: "user", content: `Question: ${question}\n\nAnswer: ${(answer || "").slice(0, 500)}` },
+      ],
+      max_tokens: 20,
+      temperature: 0.2,
+    });
+    let title = (result.response || "").trim();
+    // Strip anything the model added despite being told not to — a
+    // trailing period, wrapping quotes/brackets — rather than reject the
+    // whole title over a cosmetic slip.
+    title = title.replace(/^["'\[]+|["'\.\]]+$/g, "").trim();
+    return title && title.length <= 60 ? title : null;
+  } catch (error) {
+    console.log("title generation failed, client keeps its fallback:", error.message);
+    return null;
+  }
+}
+
 async function semanticSearch(env, vector) {
   const found = await env.VECTORIZE.query(vector, {
     topK: TOP_K,
@@ -1980,7 +2017,10 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
   }
 
   function newChatObj() {
-    return { id: newId(), title: "New chat", turns: [], updatedAt: Date.now() };
+    // title starts unset (not "New chat") so chatTitle() below can tell
+    // "no real title generated yet" apart from "a real title that happens
+    // to be falsy" — it never is, but null is the honest starting value.
+    return { id: newId(), title: null, turns: [], updatedAt: Date.now() };
   }
 
   // Multiple named chats live only in this browser's localStorage — nothing
@@ -2033,7 +2073,11 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
   }
 
   function chatTitle(chat) {
-    var q = (chat.turns[0] && chat.turns[0].question) || chat.title || "New chat";
+    // A real generated title (see the /title call after the first turn)
+    // wins once it exists; before that, or if it never arrives, fall back
+    // to the truncated first question exactly as before this existed.
+    if (chat.title) return chat.title;
+    var q = (chat.turns[0] && chat.turns[0].question) || "New chat";
     return q.length > 42 ? q.slice(0, 41) + "…" : q;
   }
 
@@ -2601,6 +2645,29 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
           history.push({ question: question, answer: data.answer || "" });
           renderSidebar(); // title/order can change on turn 1 — cheap to just redraw
         }
+        // Real title, once, from the first exchange only — every later
+        // turn keeps whatever title this produced (or the plain-
+        // truncation fallback, if it fails). Fire-and-forget: never blocks
+        // the answer the user is already reading, and a failure just means
+        // chatTitle() keeps doing what it already did before this existed.
+        if (chat.turns.length === 1) {
+          fetch("/title", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Passcode": passcode() },
+            body: JSON.stringify({ question: question, answer: data.answer || "" }),
+          })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (result) {
+              if (!result || !result.title) return;
+              var c = null;
+              state.chats.forEach(function (x) { if (x.id === chatId) c = x; });
+              if (!c) return; // deleted or already renamed by the user meanwhile
+              c.title = result.title;
+              saveState();
+              renderSidebar();
+            })
+            .catch(function () {}); // fallback truncation is already showing - nothing to do
+        }
       })
       .catch(function (err) {
         if (err.message !== "unauthorised") {
@@ -2666,6 +2733,18 @@ export default {
           return json({ error: "Provide a question, e.g. /ask?q=your question" }, 400);
         }
         return json(await handleAsk(env, question.trim(), history));
+      }
+
+      if (url.pathname === "/title" && request.method === "POST") {
+        if (!hasValidPasscode(request, env)) {
+          return json({ error: "Invalid or missing passcode." }, 401);
+        }
+        const body = await request.json().catch(() => ({}));
+        const q = (body.question || "").trim();
+        const a = (body.answer || "").trim();
+        if (!q || !a) return json({ error: "Provide question and answer." }, 400);
+        const title = await generateTitle(env, q, a);
+        return json({ title }); // title is null on failure - client keeps its fallback
       }
 
       if (url.pathname === "/feedback" && request.method === "POST") {
