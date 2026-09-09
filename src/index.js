@@ -466,9 +466,9 @@ async function sessionAnchorSearch(env, question) {
   for (const pattern of patterns) {
     try {
       const { results } = await env.DB.prepare(
-        `SELECT f.chunk_id FROM chunks_fts f
+        `SELECT f.chunk_id FROM chunks_fts_contextual f
          JOIN chunks c ON c.chunk_id = f.chunk_id
-         WHERE chunks_fts MATCH ? AND c.code LIKE ?
+         WHERE chunks_fts_contextual MATCH ? AND c.code LIKE ?
          ORDER BY rank LIMIT 60`,
       ).bind(terms, pattern).all();
       // The organ-narrowed pattern is tried first; only fall through to the
@@ -648,7 +648,7 @@ async function keywordSearch(env, question) {
 
   try {
     const { results } = await env.DB.prepare(
-      `SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ?
+      `SELECT chunk_id FROM chunks_fts_contextual WHERE chunks_fts_contextual MATCH ?
        ORDER BY rank LIMIT ?`,
     ).bind(terms, TOP_K).all();
     return results.map((r) => r.chunk_id);
