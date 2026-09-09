@@ -35,7 +35,7 @@ database_id = "17d79331-c153-42e5-8cc1-acd86887c34d"
 # ---------------------------------------------------------------------------
 [[vectorize]]
 binding = "VECTORIZE"
-index_name = "isa-documents"
+index_name = "isa-documents-contextual"
 
 # ---------------------------------------------------------------------------
 # Workers AI — generates embeddings and (optionally) answers queries.
