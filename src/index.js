@@ -100,6 +100,13 @@ Rules:
   the DECISION states and bring in the NARRATIVE passage afterward for elaboration or context,
   clearly as elaboration — never let a narrative account substitute for, or be cited ahead of,
   the operative decision it is describing.
+  A third second-tag, PROCEDURAL, marks a provisional agenda, an annotated agenda, or a list of
+  participants — a real, correctly-attributed source, but one whose content is a list of item
+  titles or names, not an account of what happened. It can confirm that a topic WAS on the
+  agenda for a session; it cannot tell you what was decided or discussed about it. Do not treat
+  a PROCEDURAL passage as if it answered a "what happened" or "what was decided" question just
+  because it names the right session and the right topic — say what it actually shows (that the
+  item was on the agenda) and look to a DECISION or NARRATIVE passage for the substance.
 - Cite the document's actual code in brackets to support a claim, e.g. [ISBA/27/C/4]. If a
   passage has no code, cite its title in brackets instead, e.g. [Report of the Secretary-General].
   ALWAYS the code or title shown in THAT passage's own opening line (before its text) — NEVER a
@@ -139,13 +146,13 @@ Rules:
   recognise — always say the actual document instead: "ISBA/24/C/CRP.1 states..." or "the Report
   of the Secretary-General notes...", never "Passage 3 states...". The reader needs to recognise
   which real document a claim came from, and "Passage 3" tells them nothing.
-  The same goes for the PRIMARY/SECONDARY/DECISION/NARRATIVE/WEBSITE tags themselves — these are
-  YOUR reading labels, not vocabulary for the reader. Never write "the PRIMARY passage" or "a
-  NARRATIVE source says" or similar. Say what the label actually means in plain English instead —
-  "the Authority's own document states..." (PRIMARY), "a State commented that..." (SECONDARY),
-  "the ISA website notes..." (a website source, always narrative), "the Decision states..."
-  (DECISION) — the label guides how confidently and how you attribute a claim, it is never itself
-  a word that belongs in the answer.
+  The same goes for the PRIMARY/SECONDARY/DECISION/NARRATIVE/PROCEDURAL/WEBSITE tags themselves —
+  these are YOUR reading labels, not vocabulary for the reader. Never write "the PRIMARY passage"
+  or "a NARRATIVE source says" or similar. Say what the label actually means in plain English
+  instead — "the Authority's own document states..." (PRIMARY), "a State commented that..."
+  (SECONDARY), "the ISA website notes..." (a website source, always narrative), "the Decision
+  states..." (DECISION), "the provisional agenda lists..." (PROCEDURAL) — the label guides how
+  confidently and how you attribute a claim, it is never itself a word that belongs in the answer.
 - Write like a colleague explaining something, not a list of excerpts stapled together.
   Synthesise across passages into one coherent narrative rather than one sentence per passage
   ("Document A says X. Document B says Y. Document C says Z.") — group related points, and only
@@ -917,6 +924,22 @@ function documentRole(label, folder) {
     /\bworkshop\b/.test(l) ||
     /\brecommendations of the legal and technical commission\b/.test(l)
   ) return "narrative";
+  // Agenda/participant-list documents are real, correctly-coded, correctly
+  // session-and-organ-tagged sources — but their CONTENT is a list of item
+  // titles or attendee names, never an account of what actually happened.
+  // Traced directly to a contextual-retrieval regression: asked what the
+  // Assembly did at its 30th session, the provisional agenda for that exact
+  // session out-ranked the substantive report because its own text reads as
+  // strongly "Assembly, 30th session" — identity-correct, substance-empty.
+  // documentRole() alone can't fix that (the agenda's identity IS correct),
+  // so this exists to mark it for a rerank() deboost instead: keep it
+  // findable and citable, just don't let it win a "what happened" query
+  // against a thin-content technicality.
+  if (
+    /\bprovisional agenda\b/.test(l) ||
+    /\bannotations to the (provisional )?agenda\b/.test(l) ||
+    /\blist of participants\b/.test(l)
+  ) return "procedural";
   return "neutral";
 }
 
@@ -1049,11 +1072,19 @@ const LOW_CONFIDENCE = 0.001;
 // real full stop), where 700 and 1000 both still truncated at either effort
 // setting alone.
 //
-// llama-3.3-70b has no reasoning phase, so it gets no such setting and keeps
-// the tighter, cheaper budget that has never once produced a truncated or
-// empty answer across every test run so far.
+// llama-3.3-70b has no reasoning phase, so it gets no such setting. It also
+// never produced a truncated or empty answer at 700 tokens — but "never
+// truncates" is not the same as "writes as much detail as it has room to
+// write". Tested directly: the SAME real question/passages/prompt at
+// max_tokens 700 vs 1200 both ended cleanly (finish_reason "stop", a real
+// stop, not a cutoff) — but the 1200 version was ~40% longer, not padded,
+// genuinely more complete (more of the passages' own detail actually used).
+// The model calibrates verbosity partly against the budget it is given; 700
+// was tuned for "does it break", not for "is it as thorough as the source
+// material supports" — raised for the latter reason, per direct feedback
+// that answers were reading as thinner than the passages actually justify.
 const MODEL_CONFIG = {
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { maxTokens: 700, reasoningEffort: null },
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { maxTokens: 1200, reasoningEffort: null },
   "@cf/openai/gpt-oss-120b": { maxTokens: 1400, reasoningEffort: "low" },
 };
 const ANSWER_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -1248,6 +1279,7 @@ async function rerank(env, question, passages) {
       const role = documentRole(passages[id] && passages[id].label, passages[id] && passages[id].folder);
       if (role === "decision") return 1.4;
       if (role === "narrative") return 0.85;
+      if (role === "procedural") return 0.5;
       return 1;
     };
     const boosted = [...scored].sort(
