@@ -14,6 +14,19 @@ vectors would be roughly 740 MB on disk for no benefit.
 The passage TEXT stays in D1, uploaded separately, because Vectorize returns
 identifiers and scores rather than content.
 
+CONTEXTUAL PREFIX (added 2026-09-09)
+--------------------------------------
+Every chunk is embedded as (a short, deterministic identity prefix) + (its
+own text), not the raw text alone - see build_contextual_index_full.py for
+the full writeup and the evidence (baseline embeddings failed to place the
+right document in the top 50 candidates for several real organ/session-
+specific questions; contextual embeddings placed it at rank 1 in most
+cases). The prefix is built from metadata already trusted elsewhere in this
+project (code, folder, tier, publication date) - never stored, never shown
+to the model, it only shapes what gets embedded for SEARCH. The stored
+`text` column and what upload_chunks_to_d1.py later sends to D1 are
+untouched by this.
+
 Usage:
     python scripts/embed_chunks.py --limit 500   # pilot, measures real cost
     python scripts/embed_chunks.py               # everything outstanding
@@ -41,8 +54,22 @@ DB_PATH = ROOT / "data" / "metadata.sqlite"
 
 ACCOUNT_ID = "d1b286247e1aab2ef2317504e0b4fbb2"
 MODEL = "@cf/baai/bge-m3"
-INDEX = "isa-documents"
+# Production switched to the contextual index on 2026-09-09 (see
+# build_contextual_index_full.py) - this MUST track whatever env.VECTORIZE
+# in wrangler.toml actually points at, or newly-embedded passages become
+# invisible to the live chatbot while still looking like they succeeded.
+INDEX = "isa-documents-contextual"
 DIMENSIONS = 1024              # measured, not assumed — see wrangler.toml
+
+# A pooled, keep-alive session, not ad-hoc requests.post() calls - see
+# d1.py's own docstring, and see build_contextual_index_full.py's full
+# incident writeup: the exact same bare-requests.post() pattern this file
+# used caused a complete, silent hang across all 4 parallel workers (no
+# error, no timeout firing) on its first full-corpus run. Fixed there;
+# fixed here for the same reason before it bites during a routine run.
+HTTP = requests.Session()
+HTTP.mount("https://", requests.adapters.HTTPAdapter(
+    pool_connections=4, pool_maxsize=8, max_retries=0))
 
 # bge-m3 accepts 60,000 tokens per request. A fixed passage count cannot respect
 # that: English runs roughly one token per four characters, but Chinese and
@@ -67,6 +94,95 @@ WORKERS = 4
 
 PRICE_PER_TOKEN = 0.012 / 1_000_000
 WORDS_TO_TOKENS = 1.35         # multilingual corpora tokenise less efficiently
+
+# ---------------------------------------------------------- contextual prefix
+# Kept in sync BY HAND with documentRole()/categoryFor() in src/index.js and
+# their Python mirrors in build_contextual_index_full.py - there is no
+# shared module between the Worker and these local scripts. If you change
+# the classification rules there, change them here too.
+ORGAN_NAMES = {
+    "A": "the Assembly", "C": "the Council",
+    "LTC": "the Legal and Technical Commission", "FC": "the Finance Committee",
+}
+
+
+def organ_from_code(code):
+    if not code:
+        return None, None
+    parts = code.split("/")
+    if len(parts) >= 3 and parts[1] in ORGAN_NAMES:
+        return parts[1], parts[0] if parts[0].isdigit() else None
+    if len(parts) >= 3 and parts[2] in ORGAN_NAMES:
+        return parts[2], parts[1] if parts[1].isdigit() else None
+    return None, None
+
+
+def is_internal_st_code(code):
+    return bool(code and re.match(r"ISBA/ST/(SGB|AI|IC)/", code))
+
+
+def document_role(label, folder):
+    if folder == "Website":
+        return "narrative"
+    l = (label or "").lower()
+    if re.search(r"\bdecision of the (council|assembly)\b", l):
+        return "decision"
+    if re.search(
+        r"\breport of the secretary-general\b|\bannual report\b|"
+        r"\bstatement of the president\b|\bworkshop\b|"
+        r"\brecommendations of the legal and technical commission\b", l,
+    ):
+        return "narrative"
+    if re.search(
+        r"\bprovisional agenda\b|\bannotations to the (provisional )?agenda\b|"
+        r"\blist of participants\b", l,
+    ):
+        return "procedural"
+    return "neutral"
+
+
+def category_for(label, folder, tier):
+    if folder == "Website":
+        return "ISA website"
+    l = (label or "").lower()
+    if tier != "secondary":
+        if "technical stud" in l:
+            return "Technical Study"
+        return "ISA official document"
+    if "technical stud" in l:
+        return "Technical Study"
+    if "workshop" in l:
+        return "Workshop material"
+    if "environmental impact statement" in l or re.search(r"\beis\b", l):
+        return "Environmental Impact Statement"
+    if "statement of" in l:
+        return "Statement"
+    return "External / stakeholder source"
+
+
+def build_prefix(code, label, folder, tier, pubdate):
+    role = document_role(label, folder)
+    category = category_for(label, folder, tier)
+    title = (label or "").split("–", 1)[-1].strip() or label or code or "an untitled passage"
+    date_phrase = f", dated {pubdate}" if pubdate else ""
+
+    if folder == "Website":
+        return f'This passage is from the ISA website page "{title}"{date_phrase}.'
+
+    organ_code, session = organ_from_code(code)
+    if organ_code and organ_code in ORGAN_NAMES and session:
+        organ_phrase = (f"of {ORGAN_NAMES[organ_code]} of the International "
+                         f"Seabed Authority at its {session}th session")
+    elif is_internal_st_code(code):
+        organ_phrase = "an internal Secretariat administrative instrument of the International Seabed Authority"
+    else:
+        organ_phrase = "of the International Seabed Authority"
+
+    role_phrase = {"decision": "a decision", "narrative": "a narrative or reporting document",
+                   "procedural": "a procedural document", "neutral": "a document"}[role]
+    identity = f"{code} (“{title}”)" if code else f'"{title}"'
+    return f"This passage is from {identity}, {role_phrase} ({category}) {organ_phrase}{date_phrase}."
+
 
 CONFIG_PATHS = [
     Path.home() / "AppData" / "Roaming" / "xdg.config" / ".wrangler" / "config" / "default.toml",
@@ -105,9 +221,9 @@ def token() -> str:
 def embed(texts: list[str], _retried: bool = False) -> tuple[list[list[float]] | None, str | None]:
     url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/run/{MODEL}"
     try:
-        response = requests.post(
+        response = HTTP.post(
             url, headers={"Authorization": f"Bearer {token()}"},
-            json={"text": texts}, timeout=180)
+            json={"text": texts}, timeout=60)
     except Exception as error:  # noqa: BLE001
         return None, f"request failed: {str(error)[:120]}"
 
@@ -150,11 +266,11 @@ def upsert(vectors: list[dict], _retried: bool = False) -> str | None:
            f"/vectorize/v2/indexes/{INDEX}/upsert")
     body = "\n".join(json.dumps(v) for v in vectors)
     try:
-        response = requests.post(
+        response = HTTP.post(
             url,
             headers={"Authorization": f"Bearer {token()}",
                      "Content-Type": "application/x-ndjson"},
-            data=body.encode("utf-8"), timeout=180)
+            data=body.encode("utf-8"), timeout=60)
     except Exception as error:  # noqa: BLE001
         return f"request failed: {str(error)[:120]}"
 
@@ -194,9 +310,21 @@ def main() -> None:
         connection.close()
         return
 
+    # Joined to classified/downloads for the same metadata
+    # upload_chunks_to_d1.py already uses (display_label, canonical_code,
+    # folder, tier, publication_date) - needed here to build each chunk's
+    # contextual prefix. A chunk with no matching classified row (rare -
+    # not yet catalogued) still embeds, just without a prefix; better than
+    # blocking embedding on catalogue completeness.
     rows = connection.execute("""
-        SELECT chunk_id, sha256, page_no, chunk_index, text, words
-        FROM chunks WHERE embedded = 0 ORDER BY sha256, chunk_index
+        SELECT ch.chunk_id, ch.sha256, ch.page_no, ch.chunk_index, ch.text, ch.words,
+               cl.display_label, cl.canonical_code, cl.folder, cl.tier, cl.publication_date
+        FROM chunks ch
+        LEFT JOIN downloads d   ON d.sha256 = ch.sha256
+        LEFT JOIN classified cl ON cl.row_key = d.row_key
+        WHERE ch.embedded = 0
+        GROUP BY ch.chunk_id
+        ORDER BY ch.sha256, ch.chunk_index
     """).fetchall()
     if args.limit:
         rows = rows[:args.limit]
@@ -219,7 +347,12 @@ def main() -> None:
     current: list = []
     current_chars = 0
     for row in rows:
-        size = len(row[4])
+        # +250 is a headroom estimate for the contextual prefix now added at
+        # embed time (see work()) - the exact prefix isn't built here to
+        # avoid doing it twice; an oversized batch still self-heals via
+        # work()'s split-and-retry either way, this just makes hitting that
+        # path less likely.
+        size = len(row[4]) + 250
         if current and (len(current) >= EMBED_BATCH or current_chars + size > CHAR_BUDGET):
             batches.append(current)
             current, current_chars = [], 0
@@ -266,7 +399,10 @@ def main() -> None:
         Recursion cannot do that, and it terminates because the batch halves each
         time and a single passage is never split again.
         """
-        texts = [r[4] for r in batch]
+        texts = [
+            f"{build_prefix(r[7], r[6], r[8], r[9], r[10])} {r[4]}"
+            for r in batch
+        ]
         vectors, error = embed(texts)
 
         if error and len(batch) > 1 and oversized(error):
@@ -295,7 +431,7 @@ def main() -> None:
 
                 with write_lock:
                     for row, vector in zip(batch, vectors):
-                        chunk_id, sha256, page_no, chunk_index, _, _ = row
+                        chunk_id, sha256, page_no, chunk_index = row[0], row[1], row[2], row[3]
                         pending_vectors.append({
                             "id": chunk_id,
                             "values": vector,

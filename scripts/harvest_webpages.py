@@ -72,9 +72,17 @@ import requests
 ROOT = Path(__file__).resolve().parent.parent
 ACCOUNT_ID = "d1b286247e1aab2ef2317504e0b4fbb2"
 DATABASE_ID = "17d79331-c153-42e5-8cc1-acd86887c34d"
-INDEX = "isa-documents"
+# Production switched to the contextual index on 2026-09-09 (see
+# build_contextual_index_full.py) - this MUST track whatever env.VECTORIZE
+# in wrangler.toml actually points at, or newly-harvested pages become
+# invisible to the live chatbot while still looking like they succeeded.
+INDEX = "isa-documents-contextual"
 EMBED_MODEL = "@cf/baai/bge-m3"
 DIMENSIONS = 1024
+
+HTTP = requests.Session()
+HTTP.mount("https://", requests.adapters.HTTPAdapter(
+    pool_connections=2, pool_maxsize=4, max_retries=0))
 
 SITEMAP_URL = "https://www.isa.org.jm/page-sitemap.xml"
 FOLDER_MARK = "Website"          # how these rows are recognised/audited/removable later
@@ -248,8 +256,8 @@ def token() -> str:
 
 def embed(texts: list[str]) -> list[list[float]] | None:
     url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/run/{EMBED_MODEL}"
-    resp = requests.post(url, headers={"Authorization": f"Bearer {token()}"},
-                          json={"text": texts}, timeout=180)
+    resp = HTTP.post(url, headers={"Authorization": f"Bearer {token()}"},
+                      json={"text": texts}, timeout=60)
     if resp.status_code != 200:
         print(f"  embed failed: HTTP {resp.status_code}: {resp.text[:200]}")
         return None
@@ -264,9 +272,9 @@ def vectorize_upsert(vectors: list[dict]) -> bool:
     url = (f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}"
            f"/vectorize/v2/indexes/{INDEX}/upsert")
     ndjson = "\n".join(json.dumps(v) for v in vectors)
-    resp = requests.post(url, headers={"Authorization": f"Bearer {token()}",
-                                        "Content-Type": "application/x-ndjson"},
-                          data=ndjson, timeout=120)
+    resp = HTTP.post(url, headers={"Authorization": f"Bearer {token()}",
+                                    "Content-Type": "application/x-ndjson"},
+                      data=ndjson, timeout=60)
     if resp.status_code != 200:
         print(f"  vectorize upsert failed: HTTP {resp.status_code}: {resp.text[:200]}")
         return False
@@ -318,7 +326,15 @@ def process_page(url: str, lastmod: str | None, apply: bool) -> int:
         print(f"    preview: {chunks[0][:220]}...")
         return len(chunks)
 
-    vectors = embed(chunks)
+    # Contextual prefix (see embed_chunks.py's writeup) - website pages are
+    # always folder="Website", so this mirrors documentRole()'s "narrative"
+    # website branch directly rather than the fuller organ/session logic
+    # that only applies to numbered ISA documents.
+    date_phrase = f", dated {pubdate}" if pubdate else ""
+    prefix = f'This passage is from the ISA website page "{title}"{date_phrase}.'
+    prefixed_chunks = [f"{prefix} {c}" for c in chunks]
+
+    vectors = embed(prefixed_chunks)
     if not vectors:
         return 0
 
