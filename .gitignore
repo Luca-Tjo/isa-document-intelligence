@@ -34,3 +34,4 @@ desktop.ini
 .DS_Store
 data/local_ingest_log.sqlite
 data/last_update.json
+data/gapcheck_staging/

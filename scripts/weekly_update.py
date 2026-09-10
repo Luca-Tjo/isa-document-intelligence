@@ -221,13 +221,27 @@ def main() -> None:
             lines.append(f"website re-crawl: {'ok' if web_ok else 'FAILED'}")
 
         if not args.dry_run:
-            for script, label in [
-                ("harvest_metadata.py", "catalogue harvest"),
-                ("download_corpus.py", "download new files"),
+            for cmd, label in [
+                (["python", "scripts/harvest_metadata.py"], "catalogue harvest"),
+                (["python", "scripts/download_corpus.py"], "download catalogue files"),
+                (["python", "scripts/harvest_curated_pages.py", "--apply"],
+                 "refresh curated-page document links"),
+                (["python", "scripts/harvest_luca_pages.py", "--apply"],
+                 "refresh listed-page document links"),
+                # The gap-check FETCHES every not-yet-seen page link and
+                # compares by CONTENT HASH - filenames lie (WordPress
+                # re-uploads the same PDF under a new path). Only a
+                # genuinely-new SHA gets ingested; a re-upload's URL is
+                # recorded so it is skipped forever after. First run is
+                # slow (~1,400 fetches, ~30 min); every run after is quick.
+                (["python", "scripts/page_document_gapcheck.py", "--apply"],
+                 "page-linked document gap-check"),
             ]:
-                s_ok, _ = run(["python", f"scripts/{script}"], label)
+                s_ok, tail = run(cmd, label)
                 ok = ok and s_ok
                 lines.append(f"{label}: {'ok' if s_ok else 'FAILED'}")
+                if "gap-check" in label:
+                    lines.append("  " + "\n  ".join(tail.strip().splitlines()[-8:]))
 
         conn = sqlite3.connect(DB)
         watermark = prior_watermark
