@@ -175,7 +175,11 @@ def extract_pages(path: Path) -> list[tuple[int, str]]:
         return [(1, "\n".join(p.text for p in document.paragraphs))]
     if ext == "txt":
         return [(1, path.read_text(encoding="utf-8", errors="replace"))]
-    sys.exit(f"Unsupported file type: {path.name} (supported: pdf, docx, txt)")
+    # A ValueError (not sys.exit): a single odd file - an .xlsx, a .pptx -
+    # should be skippable by a batch caller like weekly_update.py, not fatal
+    # to the whole run. A missing library above IS still sys.exit, because
+    # nothing can proceed until the environment is fixed.
+    raise ValueError(f"Unsupported file type: {path.name} (supported: pdf, docx, txt)")
 
 
 # --------------------------------------------------------------- API calls
