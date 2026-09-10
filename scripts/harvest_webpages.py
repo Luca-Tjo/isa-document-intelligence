@@ -386,9 +386,14 @@ def process_page(url: str, lastmod: str | None, apply: bool) -> int:
         if result is None:
             return 0
 
+        # chunks_fts_contextual (not chunks_fts) and the contextual prefix on
+        # the indexed text - keyword search switched to the contextual table
+        # on 2026-09-09, same as semantic search. The stored `chunks.text`
+        # above stays unprefixed; only the search copy carries the prefix.
         fts_placeholders = ",".join(["(?,?)"] * len(batch))
-        fts_flat = [v for chunk_id, _, _, _, _, _, _, _, chunk_text_ in batch for v in (chunk_id, chunk_text_)]
-        if d1_execute(f"INSERT OR REPLACE INTO chunks_fts (chunk_id, text) VALUES {fts_placeholders}", fts_flat) is None:
+        fts_flat = [v for chunk_id, _, _, _, _, _, _, _, chunk_text_ in batch
+                    for v in (chunk_id, f"{prefix} {chunk_text_}")]
+        if d1_execute(f"INSERT OR REPLACE INTO chunks_fts_contextual (chunk_id, text) VALUES {fts_placeholders}", fts_flat) is None:
             return 0
 
     return len(chunks)
@@ -412,6 +417,8 @@ def main() -> None:
     parser.add_argument("--limit", type=int, help="First N sitemap URLs, prints only unless --apply")
     parser.add_argument("--apply", action="store_true", help="Actually embed and write to D1/Vectorize")
     parser.add_argument("--status", action="store_true", help="Count website-sourced chunks already in D1")
+    parser.add_argument("--yes", action="store_true",
+                        help="Skip the interactive confirmation (for weekly_update.py / scheduled runs)")
     args = parser.parse_args()
 
     if args.status:
@@ -438,11 +445,17 @@ def main() -> None:
             urls = [(u, lm) for u, lm in urls if hashlib.sha256(u.encode()).hexdigest() not in done]
             print(f"Resuming: {before - len(urls)} pages already harvested, {len(urls)} remaining")
 
-    if args.apply and not args.pilot and not args.limit:
+    if args.apply and not args.pilot and not args.limit and not args.yes:
+        if not urls:
+            print("Nothing new to harvest.")
+            return
         confirm = input(f"About to embed and write {len(urls)} pages to PRODUCTION D1/Vectorize. Type 'yes' to continue: ")
         if confirm.strip().lower() != "yes":
             print("Aborted.")
             return
+    if args.yes and not urls:
+        print("Nothing new to harvest.")
+        return
 
     total_chunks = 0
     for i, (url, lastmod) in enumerate(urls, 1):

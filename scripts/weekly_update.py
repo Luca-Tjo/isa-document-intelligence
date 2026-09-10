@@ -215,8 +215,8 @@ def main() -> None:
 
         if not args.skip_web and not args.dry_run:
             web_ok, web_tail = run(
-                ["python", "scripts/harvest_webpages.py", "--apply"],
-                "website re-crawl")
+                ["python", "scripts/harvest_webpages.py", "--apply", "--yes"],
+                "website re-crawl (new pages only)")
             ok = ok and web_ok
             lines.append(f"website re-crawl: {'ok' if web_ok else 'FAILED'}")
 
