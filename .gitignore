@@ -32,3 +32,4 @@ dist/
 Thumbs.db
 desktop.ini
 .DS_Store
+data/local_ingest_log.sqlite
