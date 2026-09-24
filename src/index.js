@@ -1347,7 +1347,40 @@ async function rerank(env, question, passages) {
 
 // ---------------------------------------------------------------- handlers
 
-async function handleAsk(env, question, history) {
+// Logs EVERY question, not just ones someone rates - the gap that made the
+// Legal-session mistake invisible until Luca happened to remember it and I
+// happened to find the one row someone rated. rating stays NULL here; the
+// existing feedback table is untouched and still the place a real thumbs-
+// up/down/comment lands. This is deliberately the same shape as feedback
+// (question, answer, citations) so the two can be reviewed together, and
+// deliberately nothing MORE than that shape - no passcode, no IP, no asker
+// identity, because there isn't one to log: the tool has never had per-user
+// accounts, and adding one is a separate, bigger decision, not a quiet side
+// effect of turning logging on.
+async function logChat(env, row) {
+  try {
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS chat_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        question TEXT NOT NULL,
+        answer TEXT,
+        citations TEXT,
+        general_knowledge INTEGER NOT NULL DEFAULT 0,
+        ms INTEGER,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )
+    `).run();
+    await env.DB.prepare(
+      "INSERT INTO chat_log (question, answer, citations, general_knowledge, ms) VALUES (?,?,?,?,?)",
+    ).bind(row.question, row.answer || null, JSON.stringify(row.citations || []),
+           row.generalKnowledge ? 1 : 0, row.ms || null).run();
+  } catch (error) {
+    // Logging must never be why an answer fails to reach the user.
+    console.log("chat_log insert failed:", error.message);
+  }
+}
+
+async function handleAsk(env, question, history, ctx) {
   const started = Date.now();
 
   // Acronym-expanded ONLY for retrieval (embedding + keyword search) — the
@@ -1406,7 +1439,7 @@ async function handleAsk(env, question, history) {
   );
 
   if (!passages.length) {
-    return {
+    const result = {
       question,
       answer: "No relevant passages were found in the corpus.",
       citations: [],
@@ -1418,12 +1451,14 @@ async function handleAsk(env, question, history) {
         rewrittenSemantic: rewrittenSemantic.length, rewrittenKeyword: rewrittenKeyword.length,
       },
     };
+    if (ctx) ctx.waitUntil(logChat(env, { ...result, ms: Date.now() - started }));
+    return result;
   }
 
   const rawText = await answer(env, question, passages, topScore, history);
   const { text, generalKnowledge, supplement } = splitGeneralKnowledge(rawText);
 
-  return {
+  const result = {
     question,
     answer: text,
     generalKnowledge,
@@ -1449,6 +1484,8 @@ async function handleAsk(env, question, history) {
     },
     ms: Date.now() - started,
   };
+  if (ctx) ctx.waitUntil(logChat(env, result));
+  return result;
 }
 
 async function handleHealth(env) {
@@ -1571,6 +1608,25 @@ async function handleFeedback(env, body) {
  * its last run, so a daily job doesn't have to re-read the whole table
  * every time. Without it, returns the most recent 200 rows.
  */
+async function handleAdminChatLog(env, since) {
+  try {
+    const query = since
+      ? env.DB.prepare(
+          `SELECT id, question, answer, citations, general_knowledge, ms, created_at
+           FROM chat_log WHERE created_at > ? ORDER BY created_at ASC LIMIT 500`,
+        ).bind(since)
+      : env.DB.prepare(
+          `SELECT id, question, answer, citations, general_knowledge, ms, created_at
+           FROM chat_log ORDER BY created_at DESC LIMIT 200`,
+        );
+    const { results } = await query.all();
+    return { status: 200, chatLog: results };
+  } catch (error) {
+    console.log("admin chat_log query failed:", error.message);
+    return { status: 500, error: "Could not read chat log (has any question been asked since this was deployed?)." };
+  }
+}
+
 async function handleAdminFeedback(env, since) {
   try {
     const query = since
@@ -2693,7 +2749,7 @@ const CHAT_PAGE_HTML = `<!DOCTYPE html>
 </html>`;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
@@ -2732,7 +2788,7 @@ export default {
         if (!question || question.trim().length < 3) {
           return json({ error: "Provide a question, e.g. /ask?q=your question" }, 400);
         }
-        return json(await handleAsk(env, question.trim(), history));
+        return json(await handleAsk(env, question.trim(), history, ctx));
       }
 
       if (url.pathname === "/title" && request.method === "POST") {
@@ -2755,6 +2811,17 @@ export default {
         const result = await handleFeedback(env, body);
         if (result.status !== 200) return json({ error: result.error }, result.status);
         return json({ ok: true });
+      }
+
+      if (url.pathname === "/admin/chat-log") {
+        const key = request.headers.get("X-Admin-Key");
+        if (!key || key !== env.ADMIN_KEY) {
+          return json({ error: "Invalid or missing admin key." }, 401);
+        }
+        const since = url.searchParams.get("since") || null;
+        const result = await handleAdminChatLog(env, since);
+        if (result.status !== 200) return json({ error: result.error }, result.status);
+        return json({ chatLog: result.chatLog });
       }
 
       if (url.pathname === "/admin/feedback") {
