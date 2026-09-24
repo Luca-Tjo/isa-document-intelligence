@@ -45,6 +45,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import re
 import smtplib
@@ -86,9 +87,19 @@ FALLBACK_FOLDER = "Session-Documents-Incoming"
 
 def run(cmd: list[str], label: str) -> tuple[bool, str]:
     print(f"\n=== {label} ===")
+    # PYTHONIOENCODING=utf-8: without it, a child script's own stdout defaults
+    # to the Windows console codepage (cp1252) whenever it isn't attached to
+    # a real interactive terminal - exactly the case under Task Scheduler.
+    # harvest_metadata.py's first real scheduled run crashed on printing a
+    # plain "->" style arrow character in its own report, mid-run, after
+    # everything up to that point had already succeeded. This fixes the
+    # whole class rather than hunting down every non-ASCII character in
+    # every script this launches.
+    child_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     try:
         r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", timeout=7200)
+                            encoding="utf-8", errors="replace", timeout=7200,
+                            env=child_env)
     except subprocess.TimeoutExpired:
         return False, f"{label}: timed out after 2h"
     tail = (r.stdout or "")[-500:] + (r.stderr or "")[-500:]
